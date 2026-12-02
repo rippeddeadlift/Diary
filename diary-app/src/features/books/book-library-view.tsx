@@ -28,7 +28,9 @@ export function BookLibraryView() {
     void loadLibrary()
   }, [loadLibrary])
 
-  const text = library ? formatLibraryTree(library.root, library.authors) : ''
+  const text = library
+    ? `Hey, welche Autoren oder Bücher könntest du mir empfehlen? Hier sind alle Autoren und Bücher aus meiner Bibliothek:\n\n${formatLibraryTree(library.root, library.authors)}`
+    : ''
   const authorCount = library
     ? new Set(library.authors.map((author) => author.name.trim().toLocaleLowerCase())).size
     : null
