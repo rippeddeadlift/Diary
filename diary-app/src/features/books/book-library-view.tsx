@@ -28,7 +28,7 @@ export function BookLibraryView() {
     void loadLibrary()
   }, [loadLibrary])
 
-  const libraryText = library ? formatLibraryTree(library.root, library.authors) : ''
+  const libraryText = library ? formatLibraryTree(library.authors) : ''
   const copyText = library
     ? `Hey, welche Autoren oder Bücher könntest du mir empfehlen? Hier sind alle Autoren und Bücher aus meiner Bibliothek:\n\n${libraryText}`
     : ''
@@ -111,8 +111,8 @@ export function BookLibraryView() {
   )
 }
 
-function formatLibraryTree(root: string, authors: BookLibraryAuthor[]) {
-  const lines = [root]
+function formatLibraryTree(authors: BookLibraryAuthor[]) {
+  const lines: string[] = []
 
   authors.forEach((author, authorIndex) => {
     const isLastAuthor = authorIndex === authors.length - 1
