@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Check, Clipboard, LoaderCircle, RefreshCw } from 'lucide-react'
-import { getBookLibrary, type BookLibrary } from '@/api/books'
+import { getBookLibrary, type BookLibrary, type BookLibraryFolder } from '@/api/books'
 import { Button } from '@/components/ui/button'
 
 type LibraryBook = { name: string }
 type LibrarySeries = { name: string; books: LibraryBook[] }
 type LibraryAuthor = { name: string; books: LibraryBook[]; series: LibrarySeries[] }
-type LibraryData = { authors: LibraryAuthor[] }
-type SavedLibrary = { savedAt: number; authors: LibraryAuthor[] }
+type LibraryData = { authors: LibraryAuthor[]; tree?: BookLibraryFolder[] }
+type SavedLibrary = { savedAt: number; authors: LibraryAuthor[]; tree?: BookLibraryFolder[] }
 type CacheReadResult = { saved: SavedLibrary | null; error: string | null }
 
 const LIBRARY_CACHE_KEY = 'diary.books.library.v1'
@@ -15,7 +15,7 @@ const LIBRARY_CACHE_KEY = 'diary.books.library.v1'
 export function BookLibraryView() {
   const [initialCache] = useState(readSavedLibrary)
   const [library, setLibrary] = useState<LibraryData | null>(
-    initialCache.saved ? { authors: initialCache.saved.authors } : null
+    initialCache.saved ? { authors: initialCache.saved.authors, tree: initialCache.saved.tree } : null
   )
   const [savedAt, setSavedAt] = useState<number | null>(initialCache.saved?.savedAt ?? null)
   const [usingSavedLibrary, setUsingSavedLibrary] = useState(initialCache.saved !== null)
@@ -43,7 +43,7 @@ export function BookLibraryView() {
       }
 
       const saved = createSavedLibrary(result)
-      setLibrary({ authors: saved.authors })
+      setLibrary({ authors: saved.authors, tree: saved.tree })
       setSavedAt(saved.savedAt)
       setUsingSavedLibrary(false)
       try {
@@ -66,17 +66,18 @@ export function BookLibraryView() {
     void loadLibrary()
   }, [loadLibrary])
 
-  const libraryText = library ? formatLibraryTree(library.authors) : ''
+  const libraryText = library ? (library.tree ? formatFolderTree(library.tree) : formatLibraryTree(library.authors)) : ''
   const copyText = library
     ? `Hey, welche Autoren oder Bücher könntest du mir empfehlen? Hier sind alle Autoren und Bücher aus meiner Bibliothek:\n\n${libraryText}`
     : ''
-  const authorCount = library
+  const authorCount = library && !library.tree
     ? new Set(library.authors.map((author) => author.name.trim().toLocaleLowerCase())).size
     : null
   const bookCount = library?.authors.reduce(
     (total, author) => total + author.books.length + author.series.reduce((seriesTotal, series) => seriesTotal + series.books.length, 0),
     0
   )
+  const displayedBookCount = library?.tree ? countFolderBooks(library.tree) : bookCount
 
   async function copyLibrary() {
     setCopyError(null)
@@ -96,10 +97,10 @@ export function BookLibraryView() {
     <section aria-label="Bücherbibliothek" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Autoren und Bücher</h2>
-          {authorCount !== null && bookCount !== undefined ? (
+          <h2 className="text-lg font-semibold">{library?.tree ? 'Ordner und Bücher' : 'Autoren und Bücher'}</h2>
+          {displayedBookCount !== undefined ? (
             <p aria-label="Bibliotheksstatistik" className="mt-1 text-sm text-muted-foreground">
-              {authorCount} verschiedene Autoren · {bookCount} Bücher
+              {authorCount !== null ? `${authorCount} verschiedene Autoren · ` : ''}{displayedBookCount} Bücher
             </p>
           ) : null}
         </div>
@@ -207,6 +208,7 @@ function createSavedLibrary(library: BookLibrary): SavedLibrary {
         books: series.books.map(({ name }) => ({ name })),
       })),
     })),
+    tree: library.tree,
   }
 }
 
@@ -245,6 +247,42 @@ function isSavedLibrary(value: unknown): value is SavedLibrary {
     && Number.isFinite(value.savedAt)
     && Array.isArray(value.authors)
     && value.authors.every(isLibraryAuthor)
+    && (value.tree === undefined || (Array.isArray(value.tree) && value.tree.every(isLibraryFolder)))
+}
+
+function isLibraryFolder(value: unknown): value is BookLibraryFolder {
+  return isRecord(value)
+    && typeof value.name === 'string'
+    && Array.isArray(value.books)
+    && value.books.every((book) => typeof book === 'string')
+    && Array.isArray(value.folders)
+    && value.folders.every(isLibraryFolder)
+}
+
+function formatFolderTree(folders: BookLibraryFolder[]) {
+  const lines: string[] = []
+  const visit = (nodes: BookLibraryFolder[], books: string[], prefix: string) => {
+    const entries = [
+      ...nodes.map((folder) => ({ name: folder.name, folder })),
+      ...books.map((name) => ({ name, folder: null })),
+    ]
+    entries.forEach((entry, index) => {
+      const last = index === entries.length - 1
+      lines.push(`${prefix}${last ? '└── ' : '├── '}${entry.name}`)
+      if (entry.folder) {
+        visit(entry.folder.folders, entry.folder.books, `${prefix}${last ? '    ' : '│   '}`)
+      }
+    })
+  }
+  visit(folders, [], '')
+  return lines.join('\n')
+}
+
+function countFolderBooks(folders: BookLibraryFolder[]): number {
+  return folders.reduce(
+    (total, folder) => total + folder.books.length + countFolderBooks(folder.folders),
+    0
+  )
 }
 
 function isLibraryAuthor(value: unknown): value is LibraryAuthor {

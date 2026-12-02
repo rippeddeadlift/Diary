@@ -613,6 +613,62 @@ class TestBooksEndpoints:
 
         assert "Bücher gesamt:         0" in output.getvalue()
 
+    def test_library_sort_preview_applies_genre_overrides(self, client, tmp_path, monkeypatch):
+        destination = tmp_path / "Fantasy" / "Ada Author" / "Book.epub"
+        item = SimpleNamespace(
+            relative_path="Old Author/Book.epub",
+            title="Book",
+            author="Ada Author",
+            series=None,
+            genre_candidates=("Fantasy", "Mystery"),
+            suggested_genre=None,
+            genre="Fantasy",
+            destination=destination,
+            skip_reason=None,
+        )
+        plan = SimpleNamespace(
+            source_folder=tmp_path,
+            items=(item,),
+            books_to_move=1,
+            skipped=0,
+            already_sorted=0,
+            conflicts=0,
+            genres=("Fantasy",),
+        )
+        received = {}
+        monkeypatch.setattr(
+            "server.books.routes.create_library_sort_plan",
+            lambda overrides: (received.update(overrides=overrides) or plan),
+        )
+
+        response = client.post(
+            "/api/books/library-sort-preview",
+            json={"Old Author/Book.epub": "Fantasy"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["items"][0]["genreCandidates"] == ["Fantasy", "Mystery"]
+        assert response.json()["items"][0]["destination"] == str(destination)
+        assert received["overrides"] == {"Old Author/Book.epub": "Fantasy"}
+
+    def test_library_sort_endpoint_passes_genres_and_returns_output(self, client, monkeypatch):
+        received = {}
+
+        def fake_sort_library(overrides, *, output):
+            received["overrides"] = overrides
+            output.write("Library sorted")
+
+        monkeypatch.setattr("server.books.routes.sort_library", fake_sort_library)
+
+        response = client.post(
+            "/api/books/library-sort",
+            json={"Old Author/Book.epub": "Fantasy"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"ok": True, "output": "Library sorted"}
+        assert received["overrides"] == {"Old Author/Book.epub": "Fantasy"}
+
     def test_preview_reports_counts_and_moves_nothing(self, client, tmp_path, monkeypatch):
         from tools import sortepub
 
@@ -642,9 +698,12 @@ class TestBooksEndpoints:
         }
         monkeypatch.setattr(sortepub, "SOURCE_DIR", source_dir)
         monkeypatch.setattr(sortepub, "TARGET_ROOT", target_root)
-        monkeypatch.setattr(sortepub, "extract_metadata", lambda path: metadata[path.name])
+        monkeypatch.setattr(sortepub, "extract_metadata", lambda path: metadata.get(path.name, ("Already There", "Existing Author", None)))
 
-        response = client.get("/api/books/preview")
+        response = client.post(
+            "/api/books/preview",
+            json={name: "Fantasy" for name in names},
+        )
 
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"
@@ -652,6 +711,7 @@ class TestBooksEndpoints:
         assert data["totalBooks"] == 6
         assert data["booksToMove"] == 4
         assert data["alreadyExists"] == 2
+        assert data["skipped"] == 0
         assert data["seriesBooks"] == 2
         assert data["newAuthors"] == ["New Author", "Series Author"]
         assert data["existingAuthors"] == ["Existing Author"]
@@ -661,11 +721,12 @@ class TestBooksEndpoints:
         assert existing_item["skipReason"] == "destination_exists"
         series_item = next(item for item in data["items"] if item["sourceName"] == "series-1.epub")
         assert series_item["series"] == "Saga"
-        assert series_item["destination"] == str(target_root / "Series Author" / "Saga" / "Series Book 1.epub")
+        assert series_item["genre"] == "Fantasy"
+        assert series_item["destination"] == str(target_root / "Fantasy" / "Series Author" / "Saga" / "Series Book 1.epub")
         assert all((source_dir / name).is_file() for name in names)
 
     def test_sort_books_returns_script_output(self, client, monkeypatch):
-        def fake_sort_books(*, output):
+        def fake_sort_books(*, output, genre_overrides):
             output.write("Sort complete")
 
         monkeypatch.setattr("server.books.routes.sort_books", fake_sort_books)
@@ -676,7 +737,7 @@ class TestBooksEndpoints:
         assert response.json() == {"ok": True, "output": "Sort complete"}
 
     def test_sort_books_reports_filesystem_errors(self, client, monkeypatch):
-        def fail_sort_books(*, output):
+        def fail_sort_books(*, output, genre_overrides):
             output.write("Some files were processed")
             raise PermissionError("target folder is unavailable")
 

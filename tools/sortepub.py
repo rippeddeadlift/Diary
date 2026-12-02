@@ -33,8 +33,10 @@ class BookSortEntry:
     source: Path
     title: str
     author: str
+    genre: str | None
+    genre_candidates: tuple[str, ...]
     series: str | None
-    destination: Path
+    destination: Path | None
     already_exists: bool
     skip_reason: str | None
 
@@ -47,16 +49,75 @@ class BookSortPlan:
     total_books: int
     books_to_move: int
     already_exists: int
+    skipped: int
     series_books: int
     new_authors: tuple[str, ...]
     existing_authors: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class LibrarySortEntry:
+    source: Path
+    relative_path: str
+    title: str
+    author: str
+    series: str | None
+    genre_candidates: tuple[str, ...]
+    suggested_genre: str | None
+    genre: str | None
+    destination: Path | None
+    skip_reason: str | None
+
+
+@dataclass(frozen=True)
+class LibrarySortPlan:
+    source_folder: Path
+    items: tuple[LibrarySortEntry, ...]
+    books_to_move: int
+    skipped: int
+    already_sorted: int
+    conflicts: int
+    genres: tuple[str, ...]
+
+
+GENRE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Fantasy", ("fantasy", "fantast", "sword & sorcery", "sword and sorcery")),
+    ("Science Fiction", ("science fiction", "sci-fi", "sci fi", "science-fiction", "space opera")),
+    ("Mystery", ("mystery", "detective", "police procedural", "hard-boiled")),
+    ("Thriller", ("thriller", "suspense", "psychological fiction")),
+    ("Horror", ("horror",)),
+    ("Crime", ("crime", "true crime")),
+    ("Romance", ("romance",)),
+    ("Historical Fiction", ("historical fiction",)),
+    ("Dystopian", ("dystopian",)),
+    ("Biography & Memoir", ("biography", "memoir")),
+    ("Children's", ("children's", "children:", "juvenile fiction")),
+    ("Young Adult", ("young adult",)),
+    ("Action & Adventure", ("action & adventure", "action and adventure", "adventure")),
+    ("Literary Fiction", ("literary fiction",)),
+    ("Humor", ("humor", "humorous", "satire")),
+)
+
+
 def list_book_library() -> dict:
-    """Return the existing author/series folder structure under TARGET_ROOT."""
+    """Return the folder tree and legacy author/series view under TARGET_ROOT."""
     authors = []
     if not TARGET_ROOT.exists():
-        return {"root": str(TARGET_ROOT), "available": False, "authors": authors}
+        return {"root": str(TARGET_ROOT), "available": False, "authors": authors, "tree": []}
+
+    def folder_tree(folder: Path) -> list[dict]:
+        nodes = []
+        for path in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+            if path.is_dir():
+                nodes.append({
+                    "name": path.name,
+                    "books": sorted(
+                        (entry.name for entry in path.iterdir() if entry.is_file() and entry.suffix.lower() == ".epub"),
+                        key=str.casefold,
+                    ),
+                    "folders": folder_tree(path),
+                })
+        return nodes
 
     for author_dir in sorted((path for path in TARGET_ROOT.iterdir() if path.is_dir()), key=lambda path: path.name.casefold()):
         direct_books = []
@@ -80,7 +141,7 @@ def list_book_library() -> dict:
             "series": series_folders,
         })
 
-    return {"root": str(TARGET_ROOT), "available": True, "authors": authors}
+    return {"root": str(TARGET_ROOT), "available": True, "authors": authors, "tree": folder_tree(TARGET_ROOT)}
 
 
 def clean_name(value: str) -> str:
@@ -89,6 +150,17 @@ def clean_name(value: str) -> str:
     value = re.sub(r'[\\/:*?"<>|]+', " ", value)
     value = re.sub(r"\s+", " ", value).strip(" .")
     return value or "Unbekannt"
+
+
+def clean_genre(value: str | None) -> str | None:
+    if not value or not value.strip():
+        return None
+    if not value.strip(" ."):
+        raise ValueError("A genre name cannot consist only of dots or spaces.")
+    genre = clean_name(value)
+    if genre == "Unbekannt" and value.strip().casefold() not in {"unbekannt", "unknown"}:
+        raise ValueError("The genre name contains no usable characters.")
+    return genre
 
 
 def normalize_initials(name: str) -> str:
@@ -223,33 +295,99 @@ def extract_metadata(epub_path: Path) -> tuple[str, str, str | None]:
     return norm_title, norm_author, norm_series
 
 
-def create_sort_plan() -> BookSortPlan:
+def extract_genre_candidates(epub_path: Path) -> tuple[str, ...]:
+    """Return recognized genre labels from EPUB subject metadata."""
+    subjects = []
+    try:
+        with zipfile.ZipFile(epub_path, "r") as zf:
+            container = ET.fromstring(zf.read("META-INF/container.xml"))
+            rootfile = container.find(".//{*}rootfile")
+            if rootfile is not None:
+                opf = ET.fromstring(zf.read(rootfile.attrib["full-path"]))
+                subjects = [
+                    element.text.strip()
+                    for element in opf.findall(".//{http://purl.org/dc/elements/1.1/}subject")
+                    if element.text and element.text.strip()
+                ]
+    except (zipfile.BadZipFile, KeyError, ET.ParseError):
+        return ()
+
+    found = set()
+    for subject in subjects:
+        normalized = re.sub(r"\s+", " ", subject.casefold()).strip()
+        for genre, markers in GENRE_MARKERS:
+            if any(marker in normalized for marker in markers):
+                found.add(genre)
+    return tuple(sorted(found, key=str.casefold))
+
+
+def create_sort_plan(genre_overrides: dict[str, str] | None = None) -> BookSortPlan:
     """Build the same destination plan as sort_books without moving any files."""
     epub_files = sorted(SOURCE_DIR.glob("*.epub"))
-    parsed = [(epub, *extract_metadata(epub)) for epub in epub_files]
+    parsed = [(epub, *extract_metadata(epub), extract_genre_candidates(epub)) for epub in epub_files]
+    overrides = genre_overrides or {}
+    source_names = {epub.name for epub in epub_files}
+    if set(overrides) - source_names:
+        raise ValueError("The source folder changed since preview; refresh it before sorting.")
 
     series_counts: dict[tuple[str, str], int] = {}
-    for _, _, author, series in parsed:
+    for _, _, author, series, _ in parsed:
         if series:
             key = (author.lower(), series.lower())
             series_counts[key] = series_counts.get(key, 0) + 1
 
-    existing_authors = {p.name for p in TARGET_ROOT.iterdir() if p.is_dir()} if TARGET_ROOT.exists() else set()
+    existing_authors = set()
+    existing_book_keys = set()
+    if TARGET_ROOT.exists():
+        for epub in TARGET_ROOT.rglob("*.epub"):
+            parts = epub.relative_to(TARGET_ROOT).parts
+            metadata_author = extract_metadata(epub)[1]
+            if len(parts) >= 3 and normalize_author(parts[1]).casefold() == metadata_author.casefold():
+                existing_authors.add(normalize_author(parts[1]))
+            elif parts:
+                existing_authors.add(normalize_author(parts[0]))
+            author_candidates = {parts[0]} if parts else set()
+            if len(parts) >= 3:
+                author_candidates.add(parts[1])
+            existing_book_keys.update(
+                (normalize_author(author).casefold(), clean_name(epub.stem).casefold())
+                for author in author_candidates
+            )
     new_authors = set()
     matched_existing_authors = set()
     planned_targets = set()
     ready_books = 0
     already_exists = 0
+    skipped = 0
     series_books = 0
     items = []
 
-    for epub, title, author, series in parsed:
+    for epub, title, author, series, genre_candidates in parsed:
+        suggested_genre = genre_candidates[0] if len(genre_candidates) == 1 else None
+        selected_genre = overrides.get(epub.name, suggested_genre)
+        genre = clean_genre(selected_genre)
+        if genre is None:
+            skipped += 1
+            items.append(
+                BookSortEntry(
+                    source=epub,
+                    title=title,
+                    author=author,
+                    genre=None,
+                    genre_candidates=genre_candidates,
+                    series=series,
+                    destination=None,
+                    already_exists=False,
+                    skip_reason="genre_not_selected",
+                )
+            )
+            continue
         use_series = series if (series and series_counts.get((author.lower(), series.lower()), 0) >= MIN_SERIES_BOOKS) else None
-        dest_dir = TARGET_ROOT / author / use_series if use_series else TARGET_ROOT / author
+        dest_dir = TARGET_ROOT / genre / author / use_series if use_series else TARGET_ROOT / genre / author
         dest_file = dest_dir / f"{title}.epub"
         target_key = str(dest_file).lower()
 
-        destination_exists = dest_file.exists()
+        destination_exists = dest_file.exists() or (author.casefold(), title.casefold()) in existing_book_keys
         duplicate_target = target_key in planned_targets
         if destination_exists or duplicate_target:
             already_exists += 1
@@ -271,6 +409,8 @@ def create_sort_plan() -> BookSortPlan:
                 source=epub,
                 title=title,
                 author=author,
+                genre=genre,
+                genre_candidates=genre_candidates,
                 series=use_series,
                 destination=dest_file,
                 already_exists=skip_reason is not None,
@@ -285,32 +425,165 @@ def create_sort_plan() -> BookSortPlan:
         total_books=len(parsed),
         books_to_move=ready_books,
         already_exists=already_exists,
+        skipped=skipped,
         series_books=series_books,
         new_authors=tuple(sorted(new_authors)),
         existing_authors=tuple(sorted(matched_existing_authors)),
     )
 
 
-def sort_books(output: TextIO | None = None):
-    """Sortiert EPUBs in books/Autor/[Reihe/]Titel.epub mit Übersicht am Ende."""
-    plan = create_sort_plan()
+def create_library_sort_plan(genre_overrides: dict[str, str] | None = None) -> LibrarySortPlan:
+    """Build a reviewable plan to reorganize EPUBs already in TARGET_ROOT."""
+    if not TARGET_ROOT.exists():
+        raise FileNotFoundError(f"Library folder does not exist: {TARGET_ROOT}")
+
+    epub_files = sorted(TARGET_ROOT.rglob("*.epub"), key=lambda path: str(path).casefold())
+    parsed = []
+    valid_paths = set()
+    overrides = genre_overrides or {}
+
+    for epub in epub_files:
+        relative_path = epub.relative_to(TARGET_ROOT).as_posix()
+        valid_paths.add(relative_path)
+        title, author, series = extract_metadata(epub)
+        genres = extract_genre_candidates(epub)
+        parts = epub.relative_to(TARGET_ROOT).parts
+        existing_genre = None
+        if len(parts) >= 4 and normalize_author(parts[-3]).casefold() == author.casefold():
+            series = series or clean_series(parts[-2], author)
+        if len(parts) >= 3 and normalize_author(parts[1]).casefold() == author.casefold():
+            existing_genre = clean_name(parts[0])
+        elif len(parts) >= 3 and normalize_author(parts[-3]).casefold() == author.casefold():
+            series = series or clean_series(parts[-2], author)
+        suggested_genre = existing_genre or (genres[0] if len(genres) == 1 else None)
+        parsed.append((epub, relative_path, title, author, series, genres, suggested_genre))
+
+    unknown_override_paths = set(overrides) - valid_paths
+    if unknown_override_paths:
+        raise ValueError("The library changed since preview; refresh the genre review before sorting.")
+
+    series_counts: dict[tuple[str, str], int] = {}
+    for _, _, _, author, series, _, _ in parsed:
+        if series:
+            key = (author.casefold(), series.casefold())
+            series_counts[key] = series_counts.get(key, 0) + 1
+
+    items = []
+    genres = set()
+    planned_targets = set()
+    books_to_move = already_sorted = conflicts = skipped = 0
+
+    for epub, relative_path, title, author, series, candidates, suggested in parsed:
+        selected = overrides.get(relative_path, suggested)
+        genre = clean_genre(selected)
+        if genre is None:
+            skipped += 1
+            items.append(LibrarySortEntry(
+                source=epub,
+                relative_path=relative_path,
+                title=title,
+                author=author,
+                series=series,
+                genre_candidates=candidates,
+                suggested_genre=suggested,
+                genre=None,
+                destination=None,
+                skip_reason="genre_not_selected",
+            ))
+            continue
+
+        genres.add(genre)
+        use_series = series if series and series_counts.get((author.casefold(), series.casefold()), 0) >= MIN_SERIES_BOOKS else None
+        dest_dir = TARGET_ROOT / genre / author / use_series if use_series else TARGET_ROOT / genre / author
+        destination = dest_dir / f"{title}.epub"
+        source_key = str(epub.resolve()).casefold()
+        destination_key = str(destination.resolve()).casefold()
+
+        if source_key == destination_key:
+            skip_reason = "already_sorted"
+            already_sorted += 1
+        elif destination.exists() or destination_key in planned_targets:
+            skip_reason = "destination_exists" if destination.exists() else "duplicate_target"
+            conflicts += 1
+        else:
+            skip_reason = None
+            books_to_move += 1
+            planned_targets.add(destination_key)
+
+        items.append(LibrarySortEntry(
+            source=epub,
+            relative_path=relative_path,
+            title=title,
+            author=author,
+            series=use_series,
+            genre_candidates=candidates,
+            suggested_genre=suggested,
+            genre=genre,
+            destination=destination,
+            skip_reason=skip_reason,
+        ))
+
+    return LibrarySortPlan(
+        source_folder=TARGET_ROOT,
+        items=tuple(items),
+        books_to_move=books_to_move,
+        skipped=skipped,
+        already_sorted=already_sorted,
+        conflicts=conflicts,
+        genres=tuple(sorted(genres, key=str.casefold)),
+    )
+
+
+def sort_library(genre_overrides: dict[str, str], output: TextIO | None = None):
+    """Move reviewed library EPUBs into Genre/Author/[Series]/Title folders."""
+    plan = create_library_sort_plan(genre_overrides)
+    for item in plan.items:
+        if item.skip_reason == "genre_not_selected":
+            status = "SKIP"
+        elif item.skip_reason == "already_sorted":
+            status = "OK"
+        elif item.skip_reason:
+            status = "VORHANDEN"
+        else:
+            item.destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(item.source), str(item.destination))
+            status = "OK"
+        destination = str(item.destination) if item.destination else "Genre nicht ausgewählt"
+        print(f"[{status:9}] {item.source} -> {destination}", file=output)
+
+    print("\n" + "=" * 50, file=output)
+    print(f"Bücher gesamt:         {len(plan.items)}", file=output)
+    print(f"Verschoben:            {plan.books_to_move}", file=output)
+    print(f"Bereits sortiert:      {plan.already_sorted}", file=output)
+    print(f"Übersprungen:          {plan.skipped}", file=output)
+    print(f"Zielkonflikte:         {plan.conflicts}", file=output)
+    print("=" * 50, file=output)
+
+
+def sort_books(output: TextIO | None = None, genre_overrides: dict[str, str] | None = None):
+    """Sortiert neue EPUBs in books/Genre/Autor/[Reihe/]Titel.epub."""
+    plan = create_sort_plan(genre_overrides)
 
     for item in plan.items:
-        if item.already_exists:
+        if item.skip_reason == "genre_not_selected":
+            status = "SKIP"
+        elif item.already_exists:
             status = "VORHANDEN"
         else:
             status = "TEST" if DRY_RUN else "OK"
-            if not DRY_RUN:
+            if not DRY_RUN and item.destination:
                 item.destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(item.source), str(item.destination))
 
-        print(f"[{status:9}] {item.source.name} -> {item.destination}", file=output)
+        destination = str(item.destination) if item.destination else "Genre nicht ausgewählt"
+        print(f"[{status:9}] {item.source.name} -> {destination}", file=output)
 
     print("\n" + "=" * 50, file=output)
     print(f"Modus:                 {'DRY RUN (Test)' if DRY_RUN else 'ECHTER LAUF'}", file=output)
     print(f"Bücher gesamt:         {plan.total_books}", file=output)
     print(f"Sortierbar / versch.:  {plan.books_to_move} (davon in Reihe: {plan.series_books})", file=output)
     print(f"Bereits vorhanden:     {plan.already_exists}", file=output)
+    print(f"Ohne Genre überspr.:   {plan.skipped}", file=output)
     print(f"Neue Autorenordner:    {len(plan.new_authors)}", file=output)
     if plan.new_authors:
         print("  -> " + ", ".join(plan.new_authors), file=output)

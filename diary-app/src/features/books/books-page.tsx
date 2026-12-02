@@ -2,15 +2,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Info, LoaderCircle, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { getBookSortPreview, sortBooks, type BookSortPreview } from '@/api/books'
+import { getBookSortPreview, previewBookSort, sortBooks, type BookSortPreview } from '@/api/books'
 import { BookLibraryView } from './book-library-view'
+import { LibrarySortReview } from './library-sort-review'
 
 export function BooksPage() {
-  const [view, setView] = useState<'sorting' | 'library'>('sorting')
+  const [view, setView] = useState<'sorting' | 'library' | 'organize'>('sorting')
   const [sorting, setSorting] = useState(false)
   const [loadingPreview, setLoadingPreview] = useState(true)
   const [preview, setPreview] = useState<BookSortPreview | null>(null)
+  const [genreOverrides, setGenreOverrides] = useState<Record<string, string>>({})
   const [previewError, setPreviewError] = useState<string | null>(null)
+  const [previewDirty, setPreviewDirty] = useState(false)
+  const [updatingPreview, setUpdatingPreview] = useState(false)
   const [output, setOutput] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -18,7 +22,10 @@ export function BooksPage() {
     setLoadingPreview(true)
     setPreviewError(null)
     try {
-      setPreview(await getBookSortPreview())
+      const result = await getBookSortPreview()
+      setPreview(result)
+      setGenreOverrides(Object.fromEntries(result.items.map((item) => [item.sourceName, item.genre ?? ''])))
+      setPreviewDirty(false)
     } catch (reason) {
       setPreviewError(reason instanceof Error ? reason.message : 'Die Sortiervorschau konnte nicht geladen werden.')
     } finally {
@@ -31,10 +38,10 @@ export function BooksPage() {
   }, [loadPreview])
 
   async function handleSort() {
-    if (!preview) return
+    if (!preview || previewDirty) return
     const confirmed = window.confirm(
       `Es werden ${preview.booksToMove} EPUBs von ${preview.sourceFolder} nach ${preview.targetFolder} verschoben. ` +
-      `${preview.alreadyExists} vorhandene oder doppelte Titel werden übersprungen. Fortfahren?`
+      `${preview.alreadyExists} vorhandene oder doppelte Titel sowie ${preview.skipped} Bücher ohne Genre werden übersprungen. Fortfahren?`
     )
     if (!confirmed) return
 
@@ -42,7 +49,7 @@ export function BooksPage() {
     setOutput(null)
     setError(null)
     try {
-      const result = await sortBooks()
+      const result = await sortBooks(genreOverrides)
       setOutput(result.output)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Die Bücher konnten nicht sortiert werden.')
@@ -52,15 +59,45 @@ export function BooksPage() {
     }
   }
 
+  async function updateSortPreview() {
+    setUpdatingPreview(true)
+    setPreviewError(null)
+    try {
+      setPreview(await previewBookSort(genreOverrides))
+      setPreviewDirty(false)
+    } catch (reason) {
+      setPreviewError(reason instanceof Error ? reason.message : 'Die Sortiervorschau konnte nicht aktualisiert werden.')
+    } finally {
+      setUpdatingPreview(false)
+    }
+  }
+
+  function setGenre(sourceName: string, value: string) {
+    setGenreOverrides((current) => ({ ...current, [sourceName]: value }))
+    setPreviewDirty(true)
+  }
+
+  const genreOptions = [...new Set(preview?.items.flatMap((item) => item.genreCandidates) ?? [])]
+    .sort((a, b) => a.localeCompare(b))
+
   return (
     <div className="space-y-6">
       <header className="border-b pb-5">
         <div>
           <h1 className="text-2xl font-semibold">Bücher</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {view === 'sorting' ? 'Vorschau des EPUB-Sortierlaufs' : 'Deine Bibliothek als kopierbare Ordnerliste'}
+            {view === 'sorting'
+              ? 'Vorschau des EPUB-Sortierlaufs'
+              : view === 'library'
+                ? 'Deine Bibliothek als kopierbare Ordnerliste'
+                : 'Bestehende Bibliothek nach Genre sortieren'}
           </p>
         </div>
+        {view === 'sorting' && previewDirty ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Aktualisiere die Vorschau, um Zielpfade und Konflikte für deine Genre-Auswahl zu prüfen.
+          </p>
+        ) : null}
       </header>
 
       <nav aria-label="Bücheransicht" className="flex flex-wrap gap-2">
@@ -70,9 +107,13 @@ export function BooksPage() {
         <Button type="button" variant={view === 'library' ? 'default' : 'outline'} onClick={() => setView('library')}>
           Bibliothek
         </Button>
+        <Button type="button" variant={view === 'organize' ? 'default' : 'outline'} onClick={() => setView('organize')}>
+          Bibliothek umsortieren
+        </Button>
       </nav>
 
       {view === 'library' ? <BookLibraryView /> : null}
+      {view === 'organize' ? <LibrarySortReview /> : null}
       {view === 'sorting' ? (
       <>
       {loadingPreview && !preview ? (
@@ -100,6 +141,7 @@ export function BooksPage() {
               <SortMetric label="EPUBs gefunden" value={preview.totalBooks} description="Alle EPUB-Dateien, die aktuell im Quellordner liegen." />
               <SortMetric label="Werden verschoben" value={preview.booksToMove} description="Bücher, deren berechneter Zielpfad noch frei ist." />
               <SortMetric label="Schon vorhanden" value={preview.alreadyExists} description="Bücher mit vorhandenem Ziel oder doppeltem Zielnamen; sie werden übersprungen." />
+              <SortMetric label="Ohne Genre / übersprungen" value={preview.skipped} description="Bücher ohne ausgewähltes Genre werden nicht verschoben." />
               <SortMetric label="Neue Autorenordner" value={preview.newAuthors.length} description="Autorenordner, die der Sortierer neu anlegen wird." />
               <SortMetric label="Vorhandene Autorenordner" value={preview.existingAuthors.length} description="Bereits vorhandene Autorenordner, in die Bücher einsortiert werden." />
               <SortMetric label="In Reihenordner" value={preview.seriesBooks} description="Zu verschiebende Bücher, die in einen Reihen-Unterordner einsortiert werden." />
@@ -110,15 +152,22 @@ export function BooksPage() {
             </div>
           </section>
 
+          <datalist id="incoming-book-genre-options">
+            {genreOptions.map((genre) => <option key={genre} value={genre} />)}
+          </datalist>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => void loadPreview()} disabled={sorting || loadingPreview}>
+            <Button type="button" variant="outline" onClick={() => void loadPreview()} disabled={sorting || loadingPreview || updatingPreview}>
               {loadingPreview ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
               Vorschau aktualisieren
+            </Button>
+            <Button type="button" variant="outline" onClick={() => void updateSortPreview()} disabled={!previewDirty || sorting || updatingPreview}>
+              {updatingPreview ? <LoaderCircle className="animate-spin" /> : null}
+              Genre-Auswahl prüfen
             </Button>
             <Button
               type="button"
               onClick={() => void handleSort()}
-              disabled={sorting || loadingPreview || preview.booksToMove === 0}
+              disabled={sorting || loadingPreview || updatingPreview || previewDirty || preview.booksToMove === 0}
             >
               {sorting ? <LoaderCircle className="animate-spin" /> : null}
               {sorting ? 'Sortiere EPUBs…' : 'EPUBs sortieren'}
@@ -135,6 +184,8 @@ export function BooksPage() {
                       <th scope="col" className="p-3">Datei</th>
                       <th scope="col" className="p-3">Titel</th>
                       <th scope="col" className="p-3">Autor</th>
+                      <th scope="col" className="p-3">Genre (leer = überspringen)</th>
+                      <th scope="col" className="p-3">Metadaten-Vorschläge</th>
                       <th scope="col" className="p-3">Reihe</th>
                       <th scope="col" className="p-3">Aktion</th>
                       <th scope="col" className="p-3">Zielpfad</th>
@@ -146,15 +197,27 @@ export function BooksPage() {
                         <td className="max-w-56 truncate p-3" title={item.sourceName}>{item.sourceName}</td>
                         <td className="max-w-56 truncate p-3" title={item.title}>{item.title}</td>
                         <td className="p-3">{item.author}</td>
+                        <td className="p-3">
+                          <input
+                            aria-label={`Genre für ${item.title}`}
+                            className="w-48 rounded-md border bg-background px-2 py-1"
+                            list="incoming-book-genre-options"
+                            value={genreOverrides[item.sourceName] ?? ''}
+                            onChange={(event) => setGenre(item.sourceName, event.target.value)}
+                          />
+                        </td>
+                        <td className="p-3">{item.genreCandidates.join(', ') || 'Keine'}</td>
                         <td className="p-3">{item.series ?? '—'}</td>
                         <td className="whitespace-nowrap p-3">
-                          {item.skipReason === 'destination_exists'
+                          {item.skipReason === 'genre_not_selected'
+                            ? 'Genre auswählen oder überspringen'
+                            : item.skipReason === 'destination_exists'
                             ? 'Zieldatei vorhanden'
                             : item.skipReason === 'duplicate_target'
                               ? 'Doppelter Zielname'
                               : 'Wird verschoben'}
                         </td>
-                        <td className="max-w-96 break-all p-3">{item.destination}</td>
+                        <td className="max-w-96 break-all p-3">{item.destination ?? '—'}</td>
                       </tr>
                     ))}
                   </tbody>

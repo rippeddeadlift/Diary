@@ -24,6 +24,17 @@ npm run dev -- --host 0.0.0.0 --port 5173
 Open in Windows browser:
 - http://localhost:5173/
 
+## EPUB library sorting
+
+The Books page can sort new EPUBs or review the existing library. The default
+folder layout is `Genre\Author\[Series]\Title.epub`. Genre suggestions come
+from recognized EPUB subject metadata; the app makes no automatic AI or online
+lookups. Optionally, copy a prompt containing book titles, authors, and genre
+metadata to an AI yourself, then paste its JSON genre assignments back into the app.
+For books without a clear genre, choose a suggested genre, type a custom one,
+or leave the field blank to skip that book. The preview must be refreshed
+before the move button is enabled. Series folders are preserved.
+
 ## Server tests (Windows / PowerShell)
 
 ```powershell
