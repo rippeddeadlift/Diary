@@ -1,7 +1,9 @@
 import re
 import shutil
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 import xml.etree.ElementTree as ET
 
 SOURCE_DIR = Path(r"C:\Users\ivank\Downloads")  
@@ -24,6 +26,61 @@ AUTHOR_ALIASES: dict[str, str] = {
     "мария семеновна": "Мария Семенова",
     "роман евгеньевич суржиков": "Роман Суржиков",
 }
+
+
+@dataclass(frozen=True)
+class BookSortEntry:
+    source: Path
+    title: str
+    author: str
+    series: str | None
+    destination: Path
+    already_exists: bool
+    skip_reason: str | None
+
+
+@dataclass(frozen=True)
+class BookSortPlan:
+    source_folder: Path
+    target_folder: Path
+    items: tuple[BookSortEntry, ...]
+    total_books: int
+    books_to_move: int
+    already_exists: int
+    series_books: int
+    new_authors: tuple[str, ...]
+    existing_authors: tuple[str, ...]
+
+
+def list_book_library() -> dict:
+    """Return the existing author/series folder structure under TARGET_ROOT."""
+    authors = []
+    if not TARGET_ROOT.exists():
+        return {"root": str(TARGET_ROOT), "authors": authors}
+
+    for author_dir in sorted((path for path in TARGET_ROOT.iterdir() if path.is_dir()), key=lambda path: path.name.casefold()):
+        direct_books = []
+        series_folders = []
+        for entry in sorted(author_dir.iterdir(), key=lambda path: path.name.casefold()):
+            if entry.is_file() and entry.suffix.lower() == ".epub":
+                direct_books.append({"name": entry.name, "path": str(entry)})
+            elif entry.is_dir():
+                books = [
+                    {"name": book.name, "path": str(book)}
+                    for book in sorted(entry.iterdir(), key=lambda path: path.name.casefold())
+                    if book.is_file() and book.suffix.lower() == ".epub"
+                ]
+                if books:
+                    series_folders.append({"name": entry.name, "path": str(entry), "books": books})
+
+        authors.append({
+            "name": author_dir.name,
+            "path": str(author_dir),
+            "books": direct_books,
+            "series": series_folders,
+        })
+
+    return {"root": str(TARGET_ROOT), "authors": authors}
 
 
 def clean_name(value: str) -> str:
@@ -166,12 +223,11 @@ def extract_metadata(epub_path: Path) -> tuple[str, str, str | None]:
     return norm_title, norm_author, norm_series
 
 
-def sort_books():
-    """Sortiert EPUBs in books/Autor/[Reihe/]Titel.epub mit Übersicht am Ende."""
+def create_sort_plan() -> BookSortPlan:
+    """Build the same destination plan as sort_books without moving any files."""
     epub_files = sorted(SOURCE_DIR.glob("*.epub"))
     parsed = [(epub, *extract_metadata(epub)) for epub in epub_files]
 
-    # Zählen, wie oft eine Reihe pro Autor vorkommt
     series_counts: dict[tuple[str, str], int] = {}
     for _, _, author, series in parsed:
         if series:
@@ -182,11 +238,10 @@ def sort_books():
     new_authors = set()
     matched_existing_authors = set()
     planned_targets = set()
-
-    total_books = len(parsed)
     ready_books = 0
     already_exists = 0
     series_books = 0
+    items = []
 
     for epub, title, author, series in parsed:
         use_series = series if (series and series_counts.get((author.lower(), series.lower()), 0) >= MIN_SERIES_BOOKS) else None
@@ -194,39 +249,75 @@ def sort_books():
         dest_file = dest_dir / f"{title}.epub"
         target_key = str(dest_file).lower()
 
-        if dest_file.exists() or target_key in planned_targets:
+        destination_exists = dest_file.exists()
+        duplicate_target = target_key in planned_targets
+        if destination_exists or duplicate_target:
             already_exists += 1
-            status = "VORHANDEN"
+            skip_reason = "destination_exists" if destination_exists else "duplicate_target"
         else:
             ready_books += 1
             if use_series:
                 series_books += 1
             planned_targets.add(target_key)
-            status = "TEST" if DRY_RUN else "OK"
+            skip_reason = None
 
             if author in existing_authors:
                 matched_existing_authors.add(author)
             else:
                 new_authors.add(author)
 
+        items.append(
+            BookSortEntry(
+                source=epub,
+                title=title,
+                author=author,
+                series=use_series,
+                destination=dest_file,
+                already_exists=skip_reason is not None,
+                skip_reason=skip_reason,
+            )
+        )
+
+    return BookSortPlan(
+        source_folder=SOURCE_DIR,
+        target_folder=TARGET_ROOT,
+        items=tuple(items),
+        total_books=len(parsed),
+        books_to_move=ready_books,
+        already_exists=already_exists,
+        series_books=series_books,
+        new_authors=tuple(sorted(new_authors)),
+        existing_authors=tuple(sorted(matched_existing_authors)),
+    )
+
+
+def sort_books(output: TextIO | None = None):
+    """Sortiert EPUBs in books/Autor/[Reihe/]Titel.epub mit Übersicht am Ende."""
+    plan = create_sort_plan()
+
+    for item in plan.items:
+        if item.already_exists:
+            status = "VORHANDEN"
+        else:
+            status = "TEST" if DRY_RUN else "OK"
             if not DRY_RUN:
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(epub), str(dest_file))
+                item.destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(item.source), str(item.destination))
 
-        print(f"[{status:9}] {epub.name} -> {dest_file}")
+        print(f"[{status:9}] {item.source.name} -> {item.destination}", file=output)
 
-    print("\n" + "=" * 50)
-    print(f"Modus:                 {'DRY RUN (Test)' if DRY_RUN else 'ECHTER LAUF'}")
-    print(f"Bücher gesamt:         {total_books}")
-    print(f"Sortierbar / versch.:  {ready_books} (davon in Reihe: {series_books})")
-    print(f"Bereits vorhanden:     {already_exists}")
-    print(f"Neue Autorenordner:    {len(new_authors)}")
-    if new_authors:
-        print("  -> " + ", ".join(sorted(new_authors)))
-    print(f"Bestehende Autoren:    {len(matched_existing_authors)}")
-    if matched_existing_authors:
-        print("  -> " + ", ".join(sorted(matched_existing_authors)))
-    print("=" * 50)
+    print("\n" + "=" * 50, file=output)
+    print(f"Modus:                 {'DRY RUN (Test)' if DRY_RUN else 'ECHTER LAUF'}", file=output)
+    print(f"Bücher gesamt:         {plan.total_books}", file=output)
+    print(f"Sortierbar / versch.:  {plan.books_to_move} (davon in Reihe: {plan.series_books})", file=output)
+    print(f"Bereits vorhanden:     {plan.already_exists}", file=output)
+    print(f"Neue Autorenordner:    {len(plan.new_authors)}", file=output)
+    if plan.new_authors:
+        print("  -> " + ", ".join(plan.new_authors), file=output)
+    print(f"Bestehende Autoren:    {len(plan.existing_authors)}", file=output)
+    if plan.existing_authors:
+        print("  -> " + ", ".join(plan.existing_authors), file=output)
+    print("=" * 50, file=output)
 
 
 if __name__ == "__main__":

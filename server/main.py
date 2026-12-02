@@ -17,6 +17,7 @@ from .photos.upload_routes import router as upload_photos_router
 from .trips.routes import router as trips_router
 from .trips.trash_routes import router as trip_trash_router
 from .fitness.routes import router as fitness_router
+from .books.routes import router as books_router
 from .settings_routes import router as settings_router
 from .config import DATA_DIR, MEDIA_DIR
 
@@ -42,6 +43,7 @@ app.include_router(upload_photos_router)
 app.include_router(trips_router)
 app.include_router(trip_trash_router)
 app.include_router(fitness_router)
+app.include_router(books_router)
 app.include_router(settings_router)
 
 

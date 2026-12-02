@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import hashlib
 import zipfile
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from types import SimpleNamespace
 import time
@@ -560,3 +560,128 @@ class TestFitnessEndpoints:
         lines = (temp_data_dir / "fitness" / "dips.csv").read_text(encoding="utf-8").splitlines()
         assert lines[0] == "date,sets"
         assert lines[1].endswith(',"10,8,9,7"')
+
+
+class TestBooksEndpoints:
+    def test_library_lists_author_books_and_series_folders(self, client, tmp_path, monkeypatch):
+        from tools import sortepub
+
+        target_root = tmp_path / "library"
+        author_dir = target_root / "Series Author"
+        (author_dir / "Saga").mkdir(parents=True)
+        (author_dir / "Standalone.epub").write_bytes(b"book")
+        (author_dir / "Saga" / "Book 1.epub").write_bytes(b"book")
+        (author_dir / "Saga" / "notes.txt").write_text("not an EPUB")
+        (target_root / "Empty Author").mkdir()
+        monkeypatch.setattr(sortepub, "TARGET_ROOT", target_root)
+
+        response = client.get("/api/books/library")
+
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        data = response.json()
+        assert data["root"] == str(target_root)
+        assert [author["name"] for author in data["authors"]] == ["Empty Author", "Series Author"]
+        series_author = data["authors"][1]
+        assert [book["name"] for book in series_author["books"]] == ["Standalone.epub"]
+        assert series_author["series"][0]["name"] == "Saga"
+        assert [book["name"] for book in series_author["series"][0]["books"]] == ["Book 1.epub"]
+
+    def test_library_returns_empty_for_missing_target_folder(self, client, tmp_path, monkeypatch):
+        from tools import sortepub
+
+        target_root = tmp_path / "missing-library"
+        monkeypatch.setattr(sortepub, "TARGET_ROOT", target_root)
+
+        response = client.get("/api/books/library")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["authors"] == []
+
+    def test_sort_books_writes_summary_to_requested_stream(self, tmp_path, monkeypatch):
+        from tools import sortepub
+
+        source_dir = tmp_path / "downloads"
+        source_dir.mkdir()
+        monkeypatch.setattr(sortepub, "SOURCE_DIR", source_dir)
+        monkeypatch.setattr(sortepub, "TARGET_ROOT", tmp_path / "books")
+
+        output = StringIO()
+        sortepub.sort_books(output=output)
+
+        assert "Bücher gesamt:         0" in output.getvalue()
+
+    def test_preview_reports_counts_and_moves_nothing(self, client, tmp_path, monkeypatch):
+        from tools import sortepub
+
+        source_dir = tmp_path / "downloads"
+        source_dir.mkdir()
+        names = (
+            "a-new.epub",
+            "z-duplicate.epub",
+            "existing-author-new.epub",
+            "existing.epub",
+            "series-1.epub",
+            "series-2.epub",
+        )
+        for name in names:
+            (source_dir / name).write_bytes(b"placeholder")
+
+        target_root = tmp_path / "library"
+        (target_root / "Existing Author").mkdir(parents=True)
+        (target_root / "Existing Author" / "Already There.epub").write_bytes(b"existing")
+        metadata = {
+            "a-new.epub": ("New Title", "New Author", None),
+            "z-duplicate.epub": ("New Title", "New Author", None),
+            "existing-author-new.epub": ("Another Title", "Existing Author", None),
+            "existing.epub": ("Already There", "Existing Author", None),
+            "series-1.epub": ("Series Book 1", "Series Author", "Saga"),
+            "series-2.epub": ("Series Book 2", "Series Author", "Saga"),
+        }
+        monkeypatch.setattr(sortepub, "SOURCE_DIR", source_dir)
+        monkeypatch.setattr(sortepub, "TARGET_ROOT", target_root)
+        monkeypatch.setattr(sortepub, "extract_metadata", lambda path: metadata[path.name])
+
+        response = client.get("/api/books/preview")
+
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        data = response.json()
+        assert data["totalBooks"] == 6
+        assert data["booksToMove"] == 4
+        assert data["alreadyExists"] == 2
+        assert data["seriesBooks"] == 2
+        assert data["newAuthors"] == ["New Author", "Series Author"]
+        assert data["existingAuthors"] == ["Existing Author"]
+        duplicate_item = next(item for item in data["items"] if item["sourceName"] == "z-duplicate.epub")
+        existing_item = next(item for item in data["items"] if item["sourceName"] == "existing.epub")
+        assert duplicate_item["skipReason"] == "duplicate_target"
+        assert existing_item["skipReason"] == "destination_exists"
+        series_item = next(item for item in data["items"] if item["sourceName"] == "series-1.epub")
+        assert series_item["series"] == "Saga"
+        assert series_item["destination"] == str(target_root / "Series Author" / "Saga" / "Series Book 1.epub")
+        assert all((source_dir / name).is_file() for name in names)
+
+    def test_sort_books_returns_script_output(self, client, monkeypatch):
+        def fake_sort_books(*, output):
+            output.write("Sort complete")
+
+        monkeypatch.setattr("server.books.routes.sort_books", fake_sort_books)
+
+        response = client.post("/api/books/sort")
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"ok": True, "output": "Sort complete"}
+
+    def test_sort_books_reports_filesystem_errors(self, client, monkeypatch):
+        def fail_sort_books(*, output):
+            output.write("Some files were processed")
+            raise PermissionError("target folder is unavailable")
+
+        monkeypatch.setattr("server.books.routes.sort_books", fail_sort_books)
+
+        response = client.post("/api/books/sort")
+
+        assert response.status_code == 500
+        assert "target folder is unavailable" in response.json()["detail"]
+        assert "Some files were processed" in response.json()["detail"]

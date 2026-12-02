@@ -1,3 +1,4 @@
+import { BooksPage } from './books/books-page'
 import { FitnessPage } from './fitness/fitness-page'
 import { MoviesPage } from './movies/movies-page'
 import { PhotosPage } from './photos/photos-page'
@@ -9,6 +10,7 @@ export const FEATURES = {
   trips: { label: 'Touren', component: TripsPage },
   fitness: { label: 'Fitness', component: FitnessPage },
   movies: { label: 'Filme', component: MoviesPage },
+  books: { label: 'Bücher', component: BooksPage },
 } as const
 
 export type FeatureId = keyof typeof FEATURES

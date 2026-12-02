@@ -32,6 +32,11 @@ export default defineConfig({
             handler: 'NetworkOnly'
           },
           {
+            // Sorting previews must always reflect the current source and destination files.
+            urlPattern: /^\/api\/books\/.*/i,
+            handler: 'NetworkOnly'
+          },
+          {
             // Cache thumbnails and media served by the local backend.
             urlPattern: /^\/(files|media)\/.*/i,
             handler: 'StaleWhileRevalidate',
