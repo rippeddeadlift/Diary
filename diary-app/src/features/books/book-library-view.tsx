@@ -28,8 +28,9 @@ export function BookLibraryView() {
     void loadLibrary()
   }, [loadLibrary])
 
-  const text = library
-    ? `Hey, welche Autoren oder Bücher könntest du mir empfehlen? Hier sind alle Autoren und Bücher aus meiner Bibliothek:\n\n${formatLibraryTree(library.root, library.authors)}`
+  const libraryText = library ? formatLibraryTree(library.root, library.authors) : ''
+  const copyText = library
+    ? `Hey, welche Autoren oder Bücher könntest du mir empfehlen? Hier sind alle Autoren und Bücher aus meiner Bibliothek:\n\n${libraryText}`
     : ''
   const authorCount = library
     ? new Set(library.authors.map((author) => author.name.trim().toLocaleLowerCase())).size
@@ -46,7 +47,7 @@ export function BookLibraryView() {
       if (!navigator.clipboard) {
         throw new Error('Die Zwischenablage ist in diesem Browser nicht verfügbar.')
       }
-      await navigator.clipboard.writeText(text)
+      await navigator.clipboard.writeText(copyText)
       setCopied(true)
     } catch (reason) {
       setCopyError(reason instanceof Error ? reason.message : 'Die Bibliotheksliste konnte nicht kopiert werden.')
@@ -102,7 +103,7 @@ export function BookLibraryView() {
             aria-label="Kopierbare Liste aller Autoren und Bücher"
             className="min-w-max select-text font-mono text-sm leading-relaxed"
           >
-            <code>{text}</code>
+            <code>{libraryText}</code>
           </pre>
         </div>
       ) : null}
