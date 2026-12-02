@@ -17,6 +17,7 @@ const initialPreview = {
   skipped: 1,
   alreadySorted: 0,
   conflicts: 0,
+  emptyDirectoriesToRemove: 0,
   genres: [],
   items: [{
     relativePath: 'Unknown Author/Novel.epub',
@@ -93,7 +94,7 @@ describe('LibrarySortReview', () => {
 
     render(<LibrarySortReview />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /Prompt kopieren/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Prompt für alle Bücher kopieren/ }))
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
     const prompt = writeText.mock.calls[0][0] as string
     expect(prompt).toContain('"title": "Novel"')
@@ -110,5 +111,56 @@ describe('LibrarySortReview', () => {
     await waitFor(() => {
       expect(previewLibrarySort).toHaveBeenCalledWith({ 'Unknown Author/Novel.epub': 'Mystery' })
     })
+  })
+
+  it('includes prefilled genres in the AI prompt, allows corrections, and preserves SKIP', async () => {
+    const assignedPreview = {
+      ...initialPreview,
+      skipped: 0,
+      genres: ['Romance'],
+      items: [{
+        ...initialPreview.items[0],
+        genreCandidates: ['Romance'],
+        suggestedGenre: 'Romance',
+        genre: 'Romance',
+        destination: 'F:\\documents\\Books\\Romance\\Ada Author\\Novel.epub',
+        skipReason: null,
+      }],
+    }
+    vi.mocked(getLibrarySortPreview).mockResolvedValue(assignedPreview)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    })
+
+    render(<LibrarySortReview />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Prompt für alle Bücher kopieren/ }))
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1))
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining('"currentGenre": "Romance"'))
+
+    const response = screen.getByRole('textbox', { name: 'KI-Antwort mit Genre-Zuordnungen' })
+    fireEvent.change(response, { target: { value: '[{"id":"1","genre":"SKIP"}]' } })
+    fireEvent.click(screen.getByRole('button', { name: 'KI-Zuordnungen übernehmen' }))
+    expect(screen.getByRole('combobox', { name: 'Genre für Novel' })).toHaveValue('Romance')
+
+    fireEvent.click(screen.getByRole('button', { name: /Prompt für alle Bücher kopieren/ }))
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(2))
+    fireEvent.change(response, { target: { value: '[{"id":"1","genre":"Fantasy"}]' } })
+    fireEvent.click(screen.getByRole('button', { name: 'KI-Zuordnungen übernehmen' }))
+    expect(screen.getByRole('combobox', { name: 'Genre für Novel' })).toHaveValue('Fantasy')
+  })
+
+  it('allows sorting when the only action is removing empty folders', async () => {
+    vi.mocked(getLibrarySortPreview).mockResolvedValue({
+      ...initialPreview,
+      emptyDirectoriesToRemove: 2,
+    })
+
+    render(<LibrarySortReview />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Bibliothek sortieren' }))
+
+    await waitFor(() => expect(sortLibrary).toHaveBeenCalledWith({ 'Unknown Author/Novel.epub': '' }))
   })
 })

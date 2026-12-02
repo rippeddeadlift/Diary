@@ -68,7 +68,7 @@ export function BookLibraryView() {
 
   const libraryText = library ? (library.tree ? formatFolderTree(library.tree) : formatLibraryTree(library.authors)) : ''
   const copyText = library
-    ? `Hey, welche Autoren oder Bücher könntest du mir empfehlen? Hier sind alle Autoren und Bücher aus meiner Bibliothek:\n\n${libraryText}`
+    ? `Hey, which authors or books could you recommend? Please suggest books as single strings for easier copying and consider the original language. Each numbered entry is one book in the format (genre) author (Series: series, if present) - title. Refer to recommendations by entry number and exact title.\n\n${libraryText}`
     : ''
   const authorCount = library && !library.tree
     ? new Set(library.authors.map((author) => author.name.trim().toLocaleLowerCase())).size
@@ -97,10 +97,10 @@ export function BookLibraryView() {
     <section aria-label="Bücherbibliothek" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">{library?.tree ? 'Ordner und Bücher' : 'Autoren und Bücher'}</h2>
+          <h2 className="text-lg font-semibold">{library?.tree ? 'Bücher nach Genre' : 'Autoren und Bücher'}</h2>
           {displayedBookCount !== undefined ? (
             <p aria-label="Bibliotheksstatistik" className="mt-1 text-sm text-muted-foreground">
-              {authorCount !== null ? `${authorCount} verschiedene Autoren · ` : ''}{displayedBookCount} Bücher
+              {authorCount !== null ? `${authorCount} Autoren · ` : ''}{displayedBookCount} Bücher
             </p>
           ) : null}
         </div>
@@ -148,7 +148,7 @@ export function BookLibraryView() {
         <div className="overflow-auto rounded-md border bg-muted/30 p-4">
           <pre
             tabIndex={0}
-            aria-label="Kopierbare Liste aller Autoren und Bücher"
+            aria-label="Kopierbare Liste aller Bücher"
             className="min-w-max select-text font-mono text-sm leading-relaxed"
           >
             <code>{libraryText}</code>
@@ -160,41 +160,21 @@ export function BookLibraryView() {
 }
 
 function formatLibraryTree(authors: LibraryAuthor[]) {
-  const lines: string[] = []
-
-  authors.forEach((author, authorIndex) => {
-    const isLastAuthor = authorIndex === authors.length - 1
-    const authorPrefix = isLastAuthor ? '    ' : '│   '
-    const authorBranch = isLastAuthor ? '└── ' : '├── '
-    lines.push(`${authorBranch}${author.name}`)
-
-    const entries = [
-      ...author.books.map((book) => ({ name: book.name, series: null })),
-      ...author.series.map((series) => ({ name: series.name, series })),
-    ]
-
-    if (entries.length === 0) {
-      lines.push(`${authorPrefix}└── (keine EPUB-Bücher)`)
-      return
-    }
-
-    entries.forEach((entry, entryIndex) => {
-      const isLastEntry = entryIndex === entries.length - 1
-      const branch = isLastEntry ? '└── ' : '├── '
-      lines.push(`${authorPrefix}${branch}${entry.name}`)
-
-      if (entry.series) {
-        const books = entry.series.books
-        const seriesPrefix = `${authorPrefix}${isLastEntry ? '    ' : '│   '}`
-        books.forEach((book, bookIndex) => {
-          const bookBranch = bookIndex === books.length - 1 ? '└── ' : '├── '
-          lines.push(`${seriesPrefix}${bookBranch}${book.name}`)
-        })
-      }
-    })
-  })
-
-  return lines.join('\n')
+  const entries = authors.flatMap((author) => [
+    ...author.books.map((book) => ({
+      genre: null,
+      author: author.name,
+      series: null,
+      title: book.name,
+    })),
+    ...author.series.flatMap((series) => series.books.map((book) => ({
+      genre: null,
+      author: author.name,
+      series: series.name,
+      title: book.name,
+    }))),
+  ])
+  return formatNumberedBooks(entries)
 }
 
 function createSavedLibrary(library: BookLibrary): SavedLibrary {
@@ -260,22 +240,34 @@ function isLibraryFolder(value: unknown): value is BookLibraryFolder {
 }
 
 function formatFolderTree(folders: BookLibraryFolder[]) {
-  const lines: string[] = []
-  const visit = (nodes: BookLibraryFolder[], books: string[], prefix: string) => {
-    const entries = [
-      ...nodes.map((folder) => ({ name: folder.name, folder })),
-      ...books.map((name) => ({ name, folder: null })),
-    ]
-    entries.forEach((entry, index) => {
-      const last = index === entries.length - 1
-      lines.push(`${prefix}${last ? '└── ' : '├── '}${entry.name}`)
-      if (entry.folder) {
-        visit(entry.folder.folders, entry.folder.books, `${prefix}${last ? '    ' : '│   '}`)
-      }
+  const entries: Array<{ genre: string | null; author: string | null; series: string | null; title: string }> = []
+  const visit = (nodes: BookLibraryFolder[], path: string[]) => {
+    nodes.forEach((folder) => {
+      const currentPath = [...path, folder.name]
+      folder.books.forEach((title) => {
+        entries.push({
+          genre: currentPath[0] ?? null,
+          author: currentPath[1] ?? null,
+          series: currentPath.length > 2 ? currentPath.slice(2).join(' / ') : null,
+          title,
+        })
+      })
+      visit(folder.folders, currentPath)
     })
   }
-  visit(folders, [], '')
-  return lines.join('\n')
+  visit(folders, [])
+  return formatNumberedBooks(entries)
+}
+
+function formatNumberedBooks(
+  entries: Array<{ genre: string | null; author: string | null; series: string | null; title: string }>
+) {
+  return entries.map((entry, index) => {
+    const genre = entry.genre ? `(${entry.genre})` : '(Genre unknown)'
+    const author = entry.author ?? 'Unknown author'
+    const series = entry.series ? ` (Series: ${entry.series})` : ''
+    return `${index + 1}. ${genre} ${author}${series} - ${entry.title}`
+  }).join('\n')
 }
 
 function countFolderBooks(folders: BookLibraryFolder[]): number {

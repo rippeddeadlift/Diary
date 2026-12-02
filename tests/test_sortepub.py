@@ -108,6 +108,64 @@ def test_library_sort_preserves_series_and_detects_already_sorted_books(tmp_path
     assert (root / "Fantasy" / "Ada Author" / "Saga" / "Book One.epub").is_file()
 
 
+def test_library_sort_recognizes_accented_author_folder_as_existing_genre_path(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    epub = root / "Crime" / "Jo Nesbø" / "Book.epub"
+    write_epub(epub, "Book", author="Jo Nesbo")
+    monkeypatch.setattr(sortepub, "TARGET_ROOT", root)
+
+    plan = sortepub.create_library_sort_plan()
+
+    assert plan.items[0].suggested_genre == "Crime"
+    assert plan.items[0].destination == epub
+    assert plan.items[0].skip_reason == "already_sorted"
+
+
+def test_library_sort_renames_duplicate_destination_instead_of_skipping_book(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    existing = root / "Fantasy" / "Ada Author" / "Book.epub"
+    source = root / "Old Author" / "Book.epub"
+    write_epub(existing, "Book")
+    write_epub(source, "Book")
+    monkeypatch.setattr(sortepub, "TARGET_ROOT", root)
+
+    plan = sortepub.create_library_sort_plan({"Old Author/Book.epub": "Fantasy"})
+    duplicate = next(item for item in plan.items if item.relative_path == "Old Author/Book.epub")
+
+    assert duplicate.destination == root / "Fantasy" / "Ada Author" / "Book (2).epub"
+    assert duplicate.skip_reason is None
+
+    sortepub.sort_library({"Old Author/Book.epub": "Fantasy"}, output=StringIO())
+
+    assert existing.is_file()
+    assert (root / "Fantasy" / "Ada Author" / "Book (2).epub").is_file()
+    assert not source.exists()
+    rerun_plan = sortepub.create_library_sort_plan({"Fantasy/Ada Author/Book (2).epub": "Fantasy"})
+    assert rerun_plan.books_to_move == 0
+
+
+def test_library_sort_removes_only_empty_directories_even_when_no_books_move(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    write_epub(root / "Fantasy" / "Ada Author" / "Book.epub", "Book", subjects=("Fantasy",))
+    (root / "Empty Author").mkdir(parents=True)
+    (root / "Old Author" / "Empty Series").mkdir(parents=True)
+    (root / "Unclassified Author").mkdir(parents=True)
+    (root / "Unclassified Author" / "notes.txt").write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(sortepub, "TARGET_ROOT", root)
+
+    plan = sortepub.create_library_sort_plan()
+    assert plan.books_to_move == 0
+    assert plan.empty_directories_to_remove == 3
+
+    output = StringIO()
+    sortepub.sort_library({}, output=output)
+
+    assert not (root / "Empty Author").exists()
+    assert not (root / "Old Author").exists()
+    assert (root / "Unclassified Author" / "notes.txt").is_file()
+    assert "Leere Ordner entfernt: 3" in output.getvalue()
+
+
 def test_library_tree_reports_genre_author_and_series_folders(tmp_path, monkeypatch):
     root = tmp_path / "library"
     write_epub(root / "Fantasy" / "Ada Author" / "Saga" / "Book.epub", "Book")

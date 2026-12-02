@@ -1,5 +1,6 @@
 import re
 import shutil
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +78,7 @@ class LibrarySortPlan:
     skipped: int
     already_sorted: int
     conflicts: int
+    empty_directories_to_remove: int
     genres: tuple[str, ...]
 
 
@@ -161,6 +163,55 @@ def clean_genre(value: str | None) -> str | None:
     if genre == "Unbekannt" and value.strip().casefold() not in {"unbekannt", "unknown"}:
         raise ValueError("The genre name contains no usable characters.")
     return genre
+
+
+def _normalized_name(value: str) -> str:
+    transliterated = value.translate(str.maketrans({
+        "ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "Đ": "d",
+        "ð": "d", "Ð": "d", "þ": "th", "Þ": "th", "æ": "ae", "Æ": "ae",
+        "œ": "oe", "Œ": "oe",
+    }))
+    decomposed = unicodedata.normalize("NFKD", transliterated.casefold())
+    without_marks = "".join(character for character in decomposed if not unicodedata.combining(character))
+    return re.sub(r"\s+", " ", re.sub(r"[^\w]+", " ", without_marks)).strip()
+
+
+def _same_name(left: str, right: str) -> bool:
+    return _normalized_name(left) == _normalized_name(right)
+
+
+def _empty_directories(root: Path) -> tuple[Path, ...]:
+    directories = sorted(
+        (path for path in root.rglob("*") if path.is_dir() and not path.is_symlink()),
+        key=lambda path: len(path.parts),
+        reverse=True,
+    )
+    removable = set()
+    for folder in directories:
+        entries = list(folder.iterdir())
+        if all(entry.is_dir() and not entry.is_symlink() and entry in removable for entry in entries):
+            removable.add(folder)
+    return tuple(sorted(removable, key=lambda path: len(path.parts), reverse=True))
+
+
+def _remove_empty_directories(root: Path) -> int:
+    directories = _empty_directories(root)
+    for folder in directories:
+        folder.rmdir()
+    return len(directories)
+
+
+def _available_library_destination(destination: Path, planned_targets: set[str], source: Path) -> Path:
+    candidate = destination
+    index = 2
+    source_key = str(source.resolve()).casefold()
+    while (
+        str(candidate.resolve()).casefold() in planned_targets
+        or (candidate.exists() and str(candidate.resolve()).casefold() != source_key)
+    ):
+        candidate = destination.with_name(f"{destination.stem} ({index}){destination.suffix}")
+        index += 1
+    return candidate
 
 
 def normalize_initials(name: str) -> str:
@@ -342,7 +393,7 @@ def create_sort_plan(genre_overrides: dict[str, str] | None = None) -> BookSortP
         for epub in TARGET_ROOT.rglob("*.epub"):
             parts = epub.relative_to(TARGET_ROOT).parts
             metadata_author = extract_metadata(epub)[1]
-            if len(parts) >= 3 and normalize_author(parts[1]).casefold() == metadata_author.casefold():
+            if len(parts) >= 3 and _same_name(parts[1], metadata_author):
                 existing_authors.add(normalize_author(parts[1]))
             elif parts:
                 existing_authors.add(normalize_author(parts[0]))
@@ -350,7 +401,7 @@ def create_sort_plan(genre_overrides: dict[str, str] | None = None) -> BookSortP
             if len(parts) >= 3:
                 author_candidates.add(parts[1])
             existing_book_keys.update(
-                (normalize_author(author).casefold(), clean_name(epub.stem).casefold())
+                (_normalized_name(author), _normalized_name(clean_name(epub.stem)))
                 for author in author_candidates
             )
     new_authors = set()
@@ -387,7 +438,7 @@ def create_sort_plan(genre_overrides: dict[str, str] | None = None) -> BookSortP
         dest_file = dest_dir / f"{title}.epub"
         target_key = str(dest_file).lower()
 
-        destination_exists = dest_file.exists() or (author.casefold(), title.casefold()) in existing_book_keys
+        destination_exists = dest_file.exists() or (_normalized_name(author), _normalized_name(title)) in existing_book_keys
         duplicate_target = target_key in planned_targets
         if destination_exists or duplicate_target:
             already_exists += 1
@@ -449,12 +500,17 @@ def create_library_sort_plan(genre_overrides: dict[str, str] | None = None) -> L
         genres = extract_genre_candidates(epub)
         parts = epub.relative_to(TARGET_ROOT).parts
         existing_genre = None
-        if len(parts) >= 4 and normalize_author(parts[-3]).casefold() == author.casefold():
+        if len(parts) >= 4 and _same_name(parts[-3], author):
+            author = normalize_author(parts[-3])
             series = series or clean_series(parts[-2], author)
-        if len(parts) >= 3 and normalize_author(parts[1]).casefold() == author.casefold():
+        if len(parts) >= 3 and _same_name(parts[1], author):
             existing_genre = clean_name(parts[0])
-        elif len(parts) >= 3 and normalize_author(parts[-3]).casefold() == author.casefold():
+            author = normalize_author(parts[1])
+        elif len(parts) >= 3 and _same_name(parts[-3], author):
+            author = normalize_author(parts[-3])
             series = series or clean_series(parts[-2], author)
+        elif len(parts) == 2 and _same_name(parts[0], author):
+            author = normalize_author(parts[0])
         suggested_genre = existing_genre or (genres[0] if len(genres) == 1 else None)
         parsed.append((epub, relative_path, title, author, series, genres, suggested_genre))
 
@@ -502,13 +558,16 @@ def create_library_sort_plan(genre_overrides: dict[str, str] | None = None) -> L
         if source_key == destination_key:
             skip_reason = "already_sorted"
             already_sorted += 1
-        elif destination.exists() or destination_key in planned_targets:
-            skip_reason = "destination_exists" if destination.exists() else "duplicate_target"
-            conflicts += 1
         else:
-            skip_reason = None
-            books_to_move += 1
-            planned_targets.add(destination_key)
+            destination = _available_library_destination(destination, planned_targets, epub)
+            destination_key = str(destination.resolve()).casefold()
+            if source_key == destination_key:
+                skip_reason = "already_sorted"
+                already_sorted += 1
+            else:
+                skip_reason = None
+                books_to_move += 1
+                planned_targets.add(destination_key)
 
         items.append(LibrarySortEntry(
             source=epub,
@@ -530,6 +589,7 @@ def create_library_sort_plan(genre_overrides: dict[str, str] | None = None) -> L
         skipped=skipped,
         already_sorted=already_sorted,
         conflicts=conflicts,
+        empty_directories_to_remove=len(_empty_directories(TARGET_ROOT)),
         genres=tuple(sorted(genres, key=str.casefold)),
     )
 
@@ -551,12 +611,14 @@ def sort_library(genre_overrides: dict[str, str], output: TextIO | None = None):
         destination = str(item.destination) if item.destination else "Genre nicht ausgewählt"
         print(f"[{status:9}] {item.source} -> {destination}", file=output)
 
+    removed_directories = _remove_empty_directories(TARGET_ROOT)
     print("\n" + "=" * 50, file=output)
     print(f"Bücher gesamt:         {len(plan.items)}", file=output)
     print(f"Verschoben:            {plan.books_to_move}", file=output)
     print(f"Bereits sortiert:      {plan.already_sorted}", file=output)
     print(f"Übersprungen:          {plan.skipped}", file=output)
     print(f"Zielkonflikte:         {plan.conflicts}", file=output)
+    print(f"Leere Ordner entfernt: {removed_directories}", file=output)
     print("=" * 50, file=output)
 
 

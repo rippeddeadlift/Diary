@@ -633,6 +633,7 @@ class TestBooksEndpoints:
             skipped=0,
             already_sorted=0,
             conflicts=0,
+            empty_directories_to_remove=0,
             genres=("Fantasy",),
         )
         received = {}
@@ -649,6 +650,7 @@ class TestBooksEndpoints:
         assert response.status_code == 200, response.text
         assert response.json()["items"][0]["genreCandidates"] == ["Fantasy", "Mystery"]
         assert response.json()["items"][0]["destination"] == str(destination)
+        assert response.json()["emptyDirectoriesToRemove"] == 0
         assert received["overrides"] == {"Old Author/Book.epub": "Fantasy"}
 
     def test_library_sort_endpoint_passes_genres_and_returns_output(self, client, monkeypatch):

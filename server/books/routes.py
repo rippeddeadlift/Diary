@@ -26,6 +26,7 @@ def _library_sort_payload(plan: LibrarySortPlan) -> dict[str, object]:
         "skipped": plan.skipped,
         "alreadySorted": plan.already_sorted,
         "conflicts": plan.conflicts,
+        "emptyDirectoriesToRemove": plan.empty_directories_to_remove,
         "genres": list(plan.genres),
         "items": [
             {

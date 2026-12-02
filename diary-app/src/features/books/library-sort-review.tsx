@@ -19,6 +19,7 @@ export function LibrarySortReview() {
   const [output, setOutput] = useState<string | null>(null)
   const [aiResponse, setAiResponse] = useState('')
   const [aiIdToPath, setAiIdToPath] = useState<Record<string, string>>({})
+  const [aiGenreSnapshot, setAiGenreSnapshot] = useState<Record<string, string>>({})
   const [aiError, setAiError] = useState<string | null>(null)
   const [aiMessage, setAiMessage] = useState<string | null>(null)
   const [copyingPrompt, setCopyingPrompt] = useState(false)
@@ -29,6 +30,7 @@ export function LibrarySortReview() {
     setAiError(null)
     setAiMessage(null)
     setAiIdToPath({})
+    setAiGenreSnapshot({})
     setAiResponse('')
     try {
       const result = await getLibrarySortPreview()
@@ -53,7 +55,7 @@ export function LibrarySortReview() {
     ])].sort((a, b) => a.localeCompare(b)),
     [preview]
   )
-  const unassignedItems = preview?.items.filter((item) => !(genreOverrides[item.relativePath] ?? '').trim()) ?? []
+  const aiItems = preview?.items ?? []
 
   async function updatePreview() {
     setUpdating(true)
@@ -69,10 +71,11 @@ export function LibrarySortReview() {
   }
 
   async function handleSort() {
-    if (!preview || dirty || preview.booksToMove === 0) return
+    if (!preview || dirty || (preview.booksToMove === 0 && preview.emptyDirectoriesToRemove === 0)) return
     const confirmed = window.confirm(
       `Es werden ${preview.booksToMove} EPUBs innerhalb von ${preview.sourceFolder} verschoben. ` +
-      `${preview.skipped} Bücher ohne ausgewähltes Genre werden übersprungen; ${preview.conflicts} Zielkonflikte ebenfalls. Fortfahren?`
+      `${preview.skipped} Bücher ohne ausgewähltes Genre bleiben an ihrem Ort. ` +
+      `${preview.emptyDirectoriesToRemove} leere Ordner werden entfernt. Fortfahren?`
     )
     if (!confirmed) return
 
@@ -103,14 +106,13 @@ export function LibrarySortReview() {
       if (!navigator.clipboard) {
         throw new Error('Die Zwischenablage ist in diesem Browser nicht verfügbar.')
       }
-      const idToPath = Object.fromEntries(
-        unassignedItems.map((item, index) => [String(index + 1), item.relativePath])
-      )
-      const prompt = createAiGenrePrompt(unassignedItems)
+      const idToPath = Object.fromEntries(aiItems.map((item, index) => [String(index + 1), item.relativePath]))
+      const prompt = createAiGenrePrompt(aiItems, genreOverrides)
       await navigator.clipboard.writeText(prompt)
       setAiIdToPath(idToPath)
+      setAiGenreSnapshot(Object.fromEntries(aiItems.map((item) => [item.relativePath, genreOverrides[item.relativePath] ?? ''])))
       setAiResponse('')
-      setAiMessage(`${unassignedItems.length} Bücher kopiert. Füge die KI-Antwort unten ein.`)
+      setAiMessage(`${aiItems.length} Bücher kopiert. Füge die KI-Antwort unten ein.`)
     } catch (reason) {
       setAiError(reason instanceof Error ? reason.message : 'Der KI-Prompt konnte nicht kopiert werden.')
     } finally {
@@ -123,11 +125,15 @@ export function LibrarySortReview() {
     setAiMessage(null)
     try {
       const assignments = parseAiGenreResponse(aiResponse, aiIdToPath)
+      if (Object.keys(assignments).length === 0) {
+        setAiMessage('Keine Genre-Zuordnungen übernommen; „SKIP“ lässt das aktuelle Genre unverändert.')
+        return
+      }
       const newAssignments = Object.fromEntries(
-        Object.entries(assignments).filter(([path]) => !(genreOverrides[path] ?? '').trim())
+        Object.entries(assignments).filter(([path]) => (genreOverrides[path] ?? '') === aiGenreSnapshot[path])
       )
       if (Object.keys(newAssignments).length === 0) {
-        throw new Error('Alle Zuordnungen betreffen Bücher, für die bereits ein Genre eingetragen ist.')
+        throw new Error('Seit dem Kopieren wurde jedes Buch manuell geändert; kopiere einen aktuellen Prompt.')
       }
       setGenreOverrides((current) => ({ ...current, ...newAssignments }))
       setDirty(true)
@@ -162,24 +168,26 @@ export function LibrarySortReview() {
             <Metric label="Werden verschoben" value={preview.booksToMove} />
             <Metric label="Ohne Genre / übersprungen" value={preview.skipped} />
             <Metric label="Zielkonflikte" value={preview.conflicts} />
+            <Metric label="Leere Ordner zum Entfernen" value={preview.emptyDirectoriesToRemove} />
           </div>
 
           <section aria-label="Genre-Zuordnung per KI" className="space-y-3 rounded-md border p-4">
             <div>
               <h3 className="font-medium">Genres mit KI vorschlagen lassen</h3>
               <p className="mt-1 text-sm text-muted-foreground">
-                Kopiert werden nur Titel, Autor und vorhandene Genre-Hinweise – keine EPUB-Dateien oder lokalen Pfade.
-                Lass die KI JSON zurückgeben und füge es hier ein. „SKIP“ lässt ein Buch unverändert.
+                Kopiert werden alle {aiItems.length} Bücher mit Titel, Autor, aktuellen Genres und Metadaten-Hinweisen –
+                keine EPUB-Dateien oder lokalen Pfade. Lass die KI JSON zurückgeben und füge es hier ein.
+                „SKIP“ lässt ein Buch unverändert.
               </p>
             </div>
             <Button
               type="button"
               variant="outline"
               onClick={() => void copyAiPrompt()}
-              disabled={copyingPrompt || unassignedItems.length === 0 || updating || sorting}
+              disabled={copyingPrompt || aiItems.length === 0 || updating || sorting}
             >
               {copyingPrompt ? <LoaderCircle className="animate-spin" /> : null}
-              {copyingPrompt ? 'Kopiere…' : `Prompt kopieren (${unassignedItems.length} offene Bücher)`}
+              {copyingPrompt ? 'Kopiere…' : `Prompt für alle Bücher kopieren (${aiItems.length})`}
             </Button>
             <textarea
               aria-label="KI-Antwort mit Genre-Zuordnungen"
@@ -258,7 +266,7 @@ export function LibrarySortReview() {
             <Button
               type="button"
               onClick={() => void handleSort()}
-              disabled={dirty || sorting || updating || preview.booksToMove === 0}
+              disabled={dirty || sorting || updating || (preview.booksToMove === 0 && preview.emptyDirectoriesToRemove === 0)}
             >
               {sorting ? <LoaderCircle className="animate-spin" /> : null}
               {sorting ? 'Sortiere Bibliothek…' : 'Bibliothek sortieren'}
@@ -290,16 +298,17 @@ function Metric({ label, value }: { label: string; value: number }) {
   )
 }
 
-function createAiGenrePrompt(items: LibrarySortPreview['items']): string {
+function createAiGenrePrompt(items: LibrarySortPreview['items'], currentGenres: Record<string, string>): string {
   const books = items.map((item, index) => ({
     id: String(index + 1),
     title: item.title,
     author: item.author,
+    currentGenre: currentGenres[item.relativePath] || null,
     metadataGenreSuggestions: item.genreCandidates,
   }))
   return [
-    'Assign one primary genre to each book. Use a short, consistent genre name. Metadata suggestions may help, but use your judgment. If you cannot confidently classify a book, set its genre to "SKIP".',
-    'Return only a JSON array in this exact shape, keeping every id unchanged: [{"id":"1","genre":"Fantasy"}]. Do not include markdown or extra text.',
+    'Assign one primary genre to every book. Review currentGenre and metadataGenreSuggestions, and correct the current genre if it is wrong. Use a short, consistent genre name. If you cannot classify a book, set its genre to "SKIP".',
+    'Return one result for every id in a JSON array with this exact shape, keeping each id unchanged: [{"id":"1","genre":"Fantasy"}]. Do not include markdown or extra text.',
     JSON.stringify(books, null, 2),
   ].join('\n\n')
 }
@@ -341,7 +350,9 @@ function parseAiGenreResponse(response: string, idToPath: Record<string, string>
     }
     seenIds.add(id)
     const genre = value.genre.trim()
-    assignments[path] = /^(skip|unsure)$/i.test(genre) ? '' : genre
+    if (!/^(skip|unsure)$/i.test(genre)) {
+      assignments[path] = genre
+    }
   })
   return assignments
 }

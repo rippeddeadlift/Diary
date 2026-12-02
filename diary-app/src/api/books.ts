@@ -81,6 +81,7 @@ export type LibrarySortPreview = {
   skipped: number
   alreadySorted: number
   conflicts: number
+  emptyDirectoriesToRemove: number
   genres: string[]
   items: LibrarySortItem[]
 }
