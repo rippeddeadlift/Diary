@@ -581,6 +581,7 @@ class TestBooksEndpoints:
         assert response.headers["cache-control"] == "no-store"
         data = response.json()
         assert data["root"] == str(target_root)
+        assert data["available"] is True
         assert [author["name"] for author in data["authors"]] == ["Empty Author", "Series Author"]
         series_author = data["authors"][1]
         assert [book["name"] for book in series_author["books"]] == ["Standalone.epub"]
@@ -596,6 +597,7 @@ class TestBooksEndpoints:
         response = client.get("/api/books/library")
 
         assert response.status_code == 200, response.text
+        assert response.json()["available"] is False
         assert response.json()["authors"] == []
 
     def test_sort_books_writes_summary_to_requested_stream(self, tmp_path, monkeypatch):

@@ -47,6 +47,7 @@ export type BookLibraryAuthor = {
 export type BookLibrary = {
   ok: boolean
   root: string
+  available: boolean
   authors: BookLibraryAuthor[]
 }
 

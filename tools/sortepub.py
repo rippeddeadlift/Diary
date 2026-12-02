@@ -56,7 +56,7 @@ def list_book_library() -> dict:
     """Return the existing author/series folder structure under TARGET_ROOT."""
     authors = []
     if not TARGET_ROOT.exists():
-        return {"root": str(TARGET_ROOT), "authors": authors}
+        return {"root": str(TARGET_ROOT), "available": False, "authors": authors}
 
     for author_dir in sorted((path for path in TARGET_ROOT.iterdir() if path.is_dir()), key=lambda path: path.name.casefold()):
         direct_books = []
@@ -80,7 +80,7 @@ def list_book_library() -> dict:
             "series": series_folders,
         })
 
-    return {"root": str(TARGET_ROOT), "authors": authors}
+    return {"root": str(TARGET_ROOT), "available": True, "authors": authors}
 
 
 def clean_name(value: str) -> str:
