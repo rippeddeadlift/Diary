@@ -613,64 +613,6 @@ class TestBooksEndpoints:
 
         assert "Bücher gesamt:         0" in output.getvalue()
 
-    def test_library_sort_preview_applies_genre_overrides(self, client, tmp_path, monkeypatch):
-        destination = tmp_path / "Fantasy" / "Ada Author" / "Book.epub"
-        item = SimpleNamespace(
-            relative_path="Old Author/Book.epub",
-            title="Book",
-            author="Ada Author",
-            series=None,
-            genre_candidates=("Fantasy", "Mystery"),
-            suggested_genre=None,
-            genre="Fantasy",
-            destination=destination,
-            skip_reason=None,
-        )
-        plan = SimpleNamespace(
-            source_folder=tmp_path,
-            items=(item,),
-            books_to_move=1,
-            skipped=0,
-            already_sorted=0,
-            conflicts=0,
-            empty_directories_to_remove=0,
-            genres=("Fantasy",),
-        )
-        received = {}
-        monkeypatch.setattr(
-            "server.books.routes.create_library_sort_plan",
-            lambda overrides: (received.update(overrides=overrides) or plan),
-        )
-
-        response = client.post(
-            "/api/books/library-sort-preview",
-            json={"Old Author/Book.epub": "Fantasy"},
-        )
-
-        assert response.status_code == 200, response.text
-        assert response.json()["items"][0]["genreCandidates"] == ["Fantasy", "Mystery"]
-        assert response.json()["items"][0]["destination"] == str(destination)
-        assert response.json()["emptyDirectoriesToRemove"] == 0
-        assert received["overrides"] == {"Old Author/Book.epub": "Fantasy"}
-
-    def test_library_sort_endpoint_passes_genres_and_returns_output(self, client, monkeypatch):
-        received = {}
-
-        def fake_sort_library(overrides, *, output):
-            received["overrides"] = overrides
-            output.write("Library sorted")
-
-        monkeypatch.setattr("server.books.routes.sort_library", fake_sort_library)
-
-        response = client.post(
-            "/api/books/library-sort",
-            json={"Old Author/Book.epub": "Fantasy"},
-        )
-
-        assert response.status_code == 200, response.text
-        assert response.json() == {"ok": True, "output": "Library sorted"}
-        assert received["overrides"] == {"Old Author/Book.epub": "Fantasy"}
-
     def test_preview_reports_counts_and_moves_nothing(self, client, tmp_path, monkeypatch):
         from tools import sortepub
 
@@ -720,7 +662,9 @@ class TestBooksEndpoints:
         duplicate_item = next(item for item in data["items"] if item["sourceName"] == "z-duplicate.epub")
         existing_item = next(item for item in data["items"] if item["sourceName"] == "existing.epub")
         assert duplicate_item["skipReason"] == "duplicate_target"
+        assert duplicate_item["conflictSource"] == "a-new.epub"
         assert existing_item["skipReason"] == "destination_exists"
+        assert existing_item["conflictPath"] == str(target_root / "Existing Author" / "Already There.epub")
         series_item = next(item for item in data["items"] if item["sourceName"] == "series-1.epub")
         assert series_item["series"] == "Saga"
         assert series_item["genre"] == "Fantasy"

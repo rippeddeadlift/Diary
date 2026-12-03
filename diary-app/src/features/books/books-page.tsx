@@ -1,31 +1,38 @@
 
 import { useCallback, useEffect, useState } from 'react'
-import { Info, LoaderCircle, RefreshCw } from 'lucide-react'
+import { Clipboard, Info, LoaderCircle, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getBookSortPreview, previewBookSort, sortBooks, type BookSortPreview } from '@/api/books'
 import { BookLibraryView } from './book-library-view'
-import { LibrarySortReview } from './library-sort-review'
 
 export function BooksPage() {
-  const [view, setView] = useState<'sorting' | 'library' | 'organize'>('sorting')
+  const [view, setView] = useState<'sorting' | 'library'>('sorting')
   const [sorting, setSorting] = useState(false)
   const [loadingPreview, setLoadingPreview] = useState(true)
   const [preview, setPreview] = useState<BookSortPreview | null>(null)
   const [genreOverrides, setGenreOverrides] = useState<Record<string, string>>({})
   const [previewError, setPreviewError] = useState<string | null>(null)
-  const [previewDirty, setPreviewDirty] = useState(false)
-  const [updatingPreview, setUpdatingPreview] = useState(false)
   const [output, setOutput] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [aiResponse, setAiResponse] = useState('')
+  const [aiIdToSourceName, setAiIdToSourceName] = useState<Record<string, string>>({})
+  const [aiGenreSnapshot, setAiGenreSnapshot] = useState<Record<string, string>>({})
+  const [aiError, setAiError] = useState<string | null>(null)
+  const [aiMessage, setAiMessage] = useState<string | null>(null)
+  const [copyingPrompt, setCopyingPrompt] = useState(false)
 
   const loadPreview = useCallback(async () => {
     setLoadingPreview(true)
     setPreviewError(null)
+    setAiError(null)
+    setAiMessage(null)
+    setAiIdToSourceName({})
+    setAiGenreSnapshot({})
+    setAiResponse('')
     try {
       const result = await getBookSortPreview()
       setPreview(result)
       setGenreOverrides(Object.fromEntries(result.items.map((item) => [item.sourceName, item.genre ?? ''])))
-      setPreviewDirty(false)
     } catch (reason) {
       setPreviewError(reason instanceof Error ? reason.message : 'Die Sortiervorschau konnte nicht geladen werden.')
     } finally {
@@ -38,47 +45,96 @@ export function BooksPage() {
   }, [loadPreview])
 
   async function handleSort() {
-    if (!preview || previewDirty) return
-    const confirmed = window.confirm(
-      `Es werden ${preview.booksToMove} EPUBs von ${preview.sourceFolder} nach ${preview.targetFolder} verschoben. ` +
-      `${preview.alreadyExists} vorhandene oder doppelte Titel sowie ${preview.skipped} Bücher ohne Genre werden übersprungen. Fortfahren?`
-    )
-    if (!confirmed) return
+    if (!preview || sorting || loadingPreview) return
 
     setSorting(true)
     setOutput(null)
     setError(null)
+    let transferred = false
     try {
+      const checkedPreview = await previewBookSort(genreOverrides)
+      setPreview(checkedPreview)
+      if (!isBatchReady(checkedPreview)) {
+        setError(describeBlockedBatch(checkedPreview))
+        return
+      }
+
+      const confirmed = window.confirm(
+        `Es werden ${checkedPreview.booksToMove} EPUBs nach ${checkedPreview.targetFolder} verschoben. ` +
+        `${checkedPreview.alreadyExists} Duplikate werden übersprungen und bleiben im Eingangsordner. Fortfahren?`
+      )
+      if (!confirmed) return
+
       const result = await sortBooks(genreOverrides)
       setOutput(result.output)
+      transferred = true
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Die Bücher konnten nicht sortiert werden.')
     } finally {
       setSorting(false)
-      void loadPreview()
-    }
-  }
-
-  async function updateSortPreview() {
-    setUpdatingPreview(true)
-    setPreviewError(null)
-    try {
-      setPreview(await previewBookSort(genreOverrides))
-      setPreviewDirty(false)
-    } catch (reason) {
-      setPreviewError(reason instanceof Error ? reason.message : 'Die Sortiervorschau konnte nicht aktualisiert werden.')
-    } finally {
-      setUpdatingPreview(false)
+      if (transferred) void loadPreview()
     }
   }
 
   function setGenre(sourceName: string, value: string) {
     setGenreOverrides((current) => ({ ...current, [sourceName]: value }))
-    setPreviewDirty(true)
+  }
+
+  async function copyAiPrompt() {
+    if (!preview) return
+    setCopyingPrompt(true)
+    setAiError(null)
+    setAiMessage(null)
+    try {
+      if (!navigator.clipboard) {
+        throw new Error('Die Zwischenablage ist in diesem Browser nicht verfügbar.')
+      }
+      const newItems = preview.items.filter((item) => !item.alreadyExists)
+      const idToSourceName = Object.fromEntries(
+        newItems.map((item, index) => [String(index + 1), item.sourceName])
+      )
+      await navigator.clipboard.writeText(
+        createIncomingGenrePrompt(newItems, genreOverrides, preview.existingGenres)
+      )
+      setAiIdToSourceName(idToSourceName)
+      setAiGenreSnapshot(Object.fromEntries(
+        newItems.map((item) => [item.sourceName, genreOverrides[item.sourceName] ?? ''])
+      ))
+      setAiResponse('')
+      setAiMessage(`Prompt für ${newItems.length} neue Bücher kopiert. Die KI-Antwort hier einfügen.`)
+    } catch (reason) {
+      setAiError(reason instanceof Error ? reason.message : 'Der KI-Prompt konnte nicht kopiert werden.')
+    } finally {
+      setCopyingPrompt(false)
+    }
+  }
+
+  function applyAiResponse() {
+    setAiError(null)
+    setAiMessage(null)
+    try {
+      if (!preview) throw new Error('Lade zuerst die aktuelle Eingangsvorschau.')
+      const assignments = parseIncomingGenreResponse(aiResponse, aiIdToSourceName)
+      const changedSincePrompt = Object.values(aiIdToSourceName).some((sourceName) =>
+        !preview.items.some((item) => item.sourceName === sourceName)
+        || (genreOverrides[sourceName] ?? '') !== aiGenreSnapshot[sourceName]
+      )
+      if (changedSincePrompt) {
+        throw new Error('Die Vorschau oder Genre-Auswahl hat sich geändert. Kopiere einen aktuellen KI-Prompt.')
+      }
+      const nextGenres = Object.fromEntries(
+        Object.entries(assignments).map(([id, genre]) => [aiIdToSourceName[id], genre])
+      )
+      setGenreOverrides((current) => ({ ...current, ...nextGenres }))
+      setAiMessage(`${Object.keys(nextGenres).length} Genre-Zuordnungen übernommen. Der Transfer-Button prüft jetzt den gesamten Stapel.`)
+    } catch (reason) {
+      setAiError(reason instanceof Error ? reason.message : 'Die KI-Antwort konnte nicht gelesen werden.')
+    }
   }
 
   const genreOptions = [...new Set(preview?.items.flatMap((item) => item.genreCandidates) ?? [])]
     .sort((a, b) => a.localeCompare(b))
+  const aiItems = preview?.items.filter((item) => !item.alreadyExists) ?? []
 
   return (
     <div className="space-y-6">
@@ -88,16 +144,9 @@ export function BooksPage() {
           <p className="mt-1 text-sm text-muted-foreground">
             {view === 'sorting'
               ? 'Vorschau des EPUB-Sortierlaufs'
-              : view === 'library'
-                ? 'Deine Bibliothek als kopierbare Ordnerliste'
-                : 'Bestehende Bibliothek nach Genre sortieren'}
+              : 'Deine Bibliothek als kopierbare Ordnerliste'}
           </p>
         </div>
-        {view === 'sorting' && previewDirty ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            Aktualisiere die Vorschau, um Zielpfade und Konflikte für deine Genre-Auswahl zu prüfen.
-          </p>
-        ) : null}
       </header>
 
       <nav aria-label="Bücheransicht" className="flex flex-wrap gap-2">
@@ -107,13 +156,9 @@ export function BooksPage() {
         <Button type="button" variant={view === 'library' ? 'default' : 'outline'} onClick={() => setView('library')}>
           Bibliothek
         </Button>
-        <Button type="button" variant={view === 'organize' ? 'default' : 'outline'} onClick={() => setView('organize')}>
-          Bibliothek umsortieren
-        </Button>
       </nav>
 
       {view === 'library' ? <BookLibraryView /> : null}
-      {view === 'organize' ? <LibrarySortReview /> : null}
       {view === 'sorting' ? (
       <>
       {loadingPreview && !preview ? (
@@ -139,9 +184,9 @@ export function BooksPage() {
             </p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <SortMetric label="EPUBs gefunden" value={preview.totalBooks} description="Alle EPUB-Dateien, die aktuell im Quellordner liegen." />
-              <SortMetric label="Werden verschoben" value={preview.booksToMove} description="Bücher, deren berechneter Zielpfad noch frei ist." />
-              <SortMetric label="Schon vorhanden" value={preview.alreadyExists} description="Bücher mit vorhandenem Ziel oder doppeltem Zielnamen; sie werden übersprungen." />
-              <SortMetric label="Ohne Genre / übersprungen" value={preview.skipped} description="Bücher ohne ausgewähltes Genre werden nicht verschoben." />
+              <SortMetric label="Werden verschoben" value={preview.booksToMove} description="Neue Bücher mit Genre und freiem Zielpfad." />
+              <SortMetric label="Duplikate – werden übersprungen" value={preview.alreadyExists} description="Bücher, die bereits in der Bibliothek oder mehrfach im Eingangsordner vorkommen. Sie bleiben im Eingangsordner." />
+              <SortMetric label="Ohne Genre – blockieren Stapel" value={preview.skipped} description="Jedes Buch, das importiert werden soll, braucht ein Genre. Ohne Genre startet kein Transfer." />
               <SortMetric label="Neue Autorenordner" value={preview.newAuthors.length} description="Autorenordner, die der Sortierer neu anlegen wird." />
               <SortMetric label="Vorhandene Autorenordner" value={preview.existingAuthors.length} description="Bereits vorhandene Autorenordner, in die Bücher einsortiert werden." />
               <SortMetric label="In Reihenordner" value={preview.seriesBooks} description="Zu verschiebende Bücher, die in einen Reihen-Unterordner einsortiert werden." />
@@ -152,27 +197,64 @@ export function BooksPage() {
             </div>
           </section>
 
+          <section aria-label="Genre-Zuordnung per KI" className="space-y-3 rounded-md border p-4">
+            <div>
+              <h2 className="font-medium">Genres für den gesamten Neuzugang festlegen</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Der Prompt enthält nur neue, noch nicht als Duplikat erkannte EPUBs. Die KI soll jedes Buch einem Genre
+                zuordnen und für jede ID genau ein Genre zurückgeben. Erkannte Duplikate werden automatisch übersprungen.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void copyAiPrompt()}
+              disabled={copyingPrompt || aiItems.length === 0 || sorting}
+            >
+              {copyingPrompt ? <LoaderCircle className="animate-spin" /> : <Clipboard />}
+              {copyingPrompt ? 'Kopiere…' : `KI-Prompt für neue Bücher kopieren (${aiItems.length})`}
+            </Button>
+            <textarea
+              aria-label="KI-Antwort mit Genres für neue Bücher"
+              className="min-h-36 w-full rounded-md border bg-background p-3 font-mono text-sm"
+              placeholder='KI-Antwort hier einfügen, z. B. [{"id":"1","genre":"Fantasy"}]'
+              value={aiResponse}
+              onChange={(event) => setAiResponse(event.target.value)}
+            />
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={applyAiResponse}
+                disabled={!aiResponse.trim() || Object.keys(aiIdToSourceName).length === 0 || sorting}
+              >
+                KI-Zuordnungen übernehmen
+              </Button>
+              {aiMessage ? <p role="status" className="text-sm text-muted-foreground">{aiMessage}</p> : null}
+              {aiError ? <p role="alert" className="text-sm text-destructive">{aiError}</p> : null}
+            </div>
+          </section>
+
           <datalist id="incoming-book-genre-options">
             {genreOptions.map((genre) => <option key={genre} value={genre} />)}
           </datalist>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => void loadPreview()} disabled={sorting || loadingPreview || updatingPreview}>
+            <Button type="button" variant="outline" onClick={() => void loadPreview()} disabled={sorting || loadingPreview}>
               {loadingPreview ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
               Vorschau aktualisieren
-            </Button>
-            <Button type="button" variant="outline" onClick={() => void updateSortPreview()} disabled={!previewDirty || sorting || updatingPreview}>
-              {updatingPreview ? <LoaderCircle className="animate-spin" /> : null}
-              Genre-Auswahl prüfen
             </Button>
             <Button
               type="button"
               onClick={() => void handleSort()}
-              disabled={sorting || loadingPreview || updatingPreview || previewDirty || preview.booksToMove === 0}
+              disabled={sorting || loadingPreview || preview.totalBooks === 0}
             >
               {sorting ? <LoaderCircle className="animate-spin" /> : null}
-              {sorting ? 'Sortiere EPUBs…' : 'EPUBs sortieren'}
+              {sorting ? 'Transferiere Stapel…' : 'Gesamten Stapel transferieren'}
             </Button>
           </div>
+          <p className="text-sm text-muted-foreground">
+          Der Transfer-Button prüft die aktuellen Genres automatisch. Bücher ohne Genre blockieren den Transfer; Duplikate werden übersprungen.
+          </p>
 
           {preview.items.length > 0 ? (
             <section aria-label="Buchdetails" className="space-y-2">
@@ -184,10 +266,10 @@ export function BooksPage() {
                       <th scope="col" className="p-3">Datei</th>
                       <th scope="col" className="p-3">Titel</th>
                       <th scope="col" className="p-3">Autor</th>
-                      <th scope="col" className="p-3">Genre (leer = überspringen)</th>
+                      <th scope="col" className="p-3">Genre (Pflicht)</th>
                       <th scope="col" className="p-3">Metadaten-Vorschläge</th>
                       <th scope="col" className="p-3">Reihe</th>
-                      <th scope="col" className="p-3">Aktion</th>
+                      <th scope="col" className="p-3">Status</th>
                       <th scope="col" className="p-3">Zielpfad</th>
                     </tr>
                   </thead>
@@ -210,12 +292,14 @@ export function BooksPage() {
                         <td className="p-3">{item.series ?? '—'}</td>
                         <td className="whitespace-nowrap p-3">
                           {item.skipReason === 'genre_not_selected'
-                            ? 'Genre auswählen oder überspringen'
+                            ? 'Genre fehlt – Stapel blockiert'
                             : item.skipReason === 'destination_exists'
-                            ? 'Zieldatei vorhanden'
+                            ? 'Duplikat in Bibliothek – wird übersprungen'
                             : item.skipReason === 'duplicate_target'
-                              ? 'Doppelter Zielname'
+                              ? 'Duplikat im Stapel – wird übersprungen'
                               : 'Wird verschoben'}
+                          {item.conflictPath ? <span className="block whitespace-normal break-all text-xs text-muted-foreground">Vorhanden: {item.conflictPath}</span> : null}
+                          {item.conflictSource ? <span className="block whitespace-normal text-xs text-muted-foreground">Doppelt zu: {item.conflictSource}</span> : null}
                         </td>
                         <td className="max-w-96 break-all p-3">{item.destination ?? '—'}</td>
                       </tr>
@@ -244,6 +328,90 @@ export function BooksPage() {
       ) : null}
     </div>
   )
+}
+
+function isBatchReady(preview: BookSortPreview): boolean {
+  return preview.totalBooks > 0
+    && preview.skipped === 0
+    && preview.booksToMove + preview.alreadyExists === preview.totalBooks
+}
+
+function describeBlockedBatch(preview: BookSortPreview): string {
+  const unclassified = preview.items
+    .filter((item) => item.skipReason === 'genre_not_selected')
+    .map((item) => `- ${item.title} — ${item.author}`)
+  const details = unclassified.length > 0 ? `\nBücher ohne Genre:\n${unclassified.join('\n')}` : ''
+  return `Transfer abgebrochen: ${preview.skipped} Buch/Bücher ohne Genre. Es wurde nichts verschoben.${details}`
+}
+
+function createIncomingGenrePrompt(
+  items: BookSortPreview['items'],
+  currentGenres: Record<string, string>,
+  existingGenres: string[]
+): string {
+  const books = {
+    existingGenres,
+    incomingBooks: items.map((item, index) => ({
+      id: String(index + 1),
+      title: item.title,
+      author: item.author,
+      series: item.series,
+      currentGenre: currentGenres[item.sourceName] || null,
+      metadataGenreSuggestions: item.genreCandidates,
+    })),
+  }
+  return [
+    'Classify every incoming book into exactly one concise primary genre. Prefer an existingGenres label when it fits; use metadataGenreSuggestions when appropriate, use consistent genre names across this batch, and correct currentGenre if it is wrong. Propose a new genre only when none of the existing genres fit. Do not skip any book.',
+    'Return exactly one result for every id in a JSON array with this shape, preserving each id: [{"id":"1","genre":"Fantasy"}]. Do not include markdown, extra text, SKIP, or empty genres.',
+    JSON.stringify(books, null, 2),
+  ].join('\n\n')
+}
+
+function parseIncomingGenreResponse(response: string, idToSourceName: Record<string, string>): Record<string, string> {
+  const ids = Object.keys(idToSourceName)
+  if (ids.length === 0) {
+    throw new Error('Kopiere zuerst den KI-Prompt, damit die Buch-IDs zugeordnet werden können.')
+  }
+
+  const trimmed = response.trim()
+  const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(fencedMatch ? fencedMatch[1] : trimmed)
+  } catch {
+    throw new Error('Die Antwort ist kein gültiges JSON-Array. Bitte kopiere nur die JSON-Zuordnung hinein.')
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('Erwartet wird ein JSON-Array mit einer Genre-Zuordnung für jedes Buch.')
+  }
+
+  const assignments: Record<string, string> = {}
+  parsed.forEach((value, index) => {
+    if (!isRecord(value)) {
+      throw new Error(`Eintrag ${index + 1} muss ein Objekt mit id und genre sein.`)
+    }
+    const id = typeof value.id === 'string' || typeof value.id === 'number' ? String(value.id) : ''
+    if (!Object.prototype.hasOwnProperty.call(idToSourceName, id)) {
+      throw new Error(`Unbekannte Buch-ID "${id}" in der KI-Antwort.`)
+    }
+    if (Object.prototype.hasOwnProperty.call(assignments, id)) {
+      throw new Error(`Buch-ID "${id}" kommt mehrfach in der KI-Antwort vor.`)
+    }
+    if (typeof value.genre !== 'string' || !value.genre.trim() || /^(skip|unsure)$/i.test(value.genre.trim())) {
+      throw new Error(`Für Buch-ID "${id}" ist ein bestätigtes Genre erforderlich; SKIP ist nicht erlaubt.`)
+    }
+    assignments[id] = value.genre.trim()
+  })
+
+  const missingIds = ids.filter((id) => !Object.prototype.hasOwnProperty.call(assignments, id))
+  if (missingIds.length > 0) {
+    throw new Error(`Die KI-Antwort lässt ${missingIds.length} Buch-Zuordnung(en) aus. Der Stapel bleibt unverändert.`)
+  }
+  return assignments
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function SortMetric({ label, value, description }: { label: string; value: number; description: string }) {
