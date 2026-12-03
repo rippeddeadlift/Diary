@@ -75,13 +75,40 @@ describe('BookLibraryView', () => {
 
     render(<BookLibraryView />)
 
-    const list = await screen.findByLabelText('Kopierbare Liste aller Bücher')
-    expect(list).toHaveTextContent('1. (Crime) James Thompson - Snow Angels.epub')
-    expect(list).toHaveTextContent('2. (Crime) Jo Nesbo (Series: Series 1) - M.epub')
-    expect(list).not.toHaveTextContent('├──')
+    const list = await screen.findByRole('list', { name: 'Bücherliste' })
+    expect(list).toHaveTextContent('Crime')
+    expect(list).toHaveTextContent('James Thompson')
+    expect(list).toHaveTextContent('Snow Angels.epub')
+    expect(list).toHaveTextContent('Jo Nesbo')
+    expect(list).toHaveTextContent('Series 1')
+    expect(screen.getByLabelText('Bibliotheksstatistik')).toHaveTextContent('2 Bücher · 2 Autoren · 1 Genres · 0 gelesen')
 
     fireEvent.click(screen.getByRole('button', { name: 'Kopieren' }))
     await screen.findByRole('button', { name: 'Kopiert' })
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('1. (Crime) James Thompson - Snow Angels.epub'))
+  })
+
+  it('shows read dates at the end of each line and remembers date edits locally', async () => {
+    vi.mocked(getBookLibrary).mockResolvedValue(connectedGenreLibrary)
+    const { unmount } = render(<BookLibraryView />)
+
+    await screen.findByRole('list', { name: 'Bücherliste' })
+    fireEvent.click(screen.getByRole('button', { name: 'Lesestatus bearbeiten' }))
+    const readDate = screen.getByLabelText('Gelesen am: Snow Angels.epub')
+    fireEvent.change(readDate, { target: { value: '2024-04-03' } })
+
+    expect(screen.getByLabelText('Bibliotheksstatistik')).toHaveTextContent('1 gelesen')
+    expect(readDate).toHaveValue('2024-04-03')
+    expect(localStorage.getItem('diary.books.reading.v1')).toContain('2024-04-03')
+    fireEvent.click(screen.getByRole('button', { name: 'Fertig' }))
+
+    unmount()
+    render(<BookLibraryView />)
+
+    const list = await screen.findByRole('list', { name: 'Bücherliste' })
+    const rows = screen.getAllByRole('listitem')
+    expect(rows[0]).toHaveTextContent('Gelesen am 2024-04-03')
+    expect(rows[1]).not.toHaveTextContent('Gelesen am')
+    expect(list).toHaveTextContent('1. (Crime) James Thompson - Snow Angels.epub')
   })
 })

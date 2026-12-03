@@ -1,19 +1,27 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Check, Clipboard, LoaderCircle, RefreshCw } from 'lucide-react'
-import { getBookLibrary, type BookLibrary, type BookLibraryFolder } from '@/api/books'
+import { Check, Clipboard, LoaderCircle, Pencil, RefreshCw } from 'lucide-react'
+import { getBookLibrary } from '@/api/books'
 import { Button } from '@/components/ui/button'
-
-type LibraryBook = { name: string }
-type LibrarySeries = { name: string; books: LibraryBook[] }
-type LibraryAuthor = { name: string; books: LibraryBook[]; series: LibrarySeries[] }
-type LibraryData = { authors: LibraryAuthor[]; tree?: BookLibraryFolder[] }
-type SavedLibrary = { savedAt: number; authors: LibraryAuthor[]; tree?: BookLibraryFolder[] }
-type CacheReadResult = { saved: SavedLibrary | null; error: string | null }
-
-const LIBRARY_CACHE_KEY = 'diary.books.library.v1'
+import {
+  countTreeAuthors,
+  countUnique,
+  createSavedLibrary,
+  formatBookLine,
+  formatNumberedBooks,
+  getLibraryBooks,
+  type LibraryBookEntry,
+  type LibraryData,
+} from './book-library-model'
+import {
+  readReadingDates,
+  readSavedLibrary,
+  saveLibrarySnapshot,
+  saveReadingDates,
+} from './book-library-storage'
 
 export function BookLibraryView() {
   const [initialCache] = useState(readSavedLibrary)
+  const [initialReadingDates] = useState(readReadingDates)
   const [library, setLibrary] = useState<LibraryData | null>(
     initialCache.saved ? { authors: initialCache.saved.authors, tree: initialCache.saved.tree } : null
   )
@@ -24,6 +32,9 @@ export function BookLibraryView() {
   const [cacheError, setCacheError] = useState(initialCache.error)
   const [copyError, setCopyError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [readingDates, setReadingDates] = useState(initialReadingDates.dates)
+  const [readingError, setReadingError] = useState<string | null>(initialReadingDates.error)
+  const [editingReadingDates, setEditingReadingDates] = useState(false)
 
   const loadLibrary = useCallback(async () => {
     setLoading(true)
@@ -46,14 +57,7 @@ export function BookLibraryView() {
       setLibrary({ authors: saved.authors, tree: saved.tree })
       setSavedAt(saved.savedAt)
       setUsingSavedLibrary(false)
-      try {
-        window.localStorage.setItem(LIBRARY_CACHE_KEY, JSON.stringify(saved))
-        setCacheError(null)
-      } catch (reason) {
-        setCacheError(
-          reason instanceof Error ? `Die Bibliothek konnte nicht lokal gespeichert werden: ${reason.message}` : 'Die Bibliothek konnte nicht lokal gespeichert werden.'
-        )
-      }
+      setCacheError(saveLibrarySnapshot(saved))
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Die Bücherbibliothek konnte nicht geladen werden.')
       setUsingSavedLibrary(true)
@@ -66,7 +70,8 @@ export function BookLibraryView() {
     void loadLibrary()
   }, [loadLibrary])
 
-  const libraryText = library ? (library.tree ? formatFolderTree(library.tree) : formatLibraryTree(library.authors)) : ''
+  const books = library ? getLibraryBooks(library) : []
+  const libraryText = formatNumberedBooks(books)
   const copyText = library
     ? `Please, Suggest a new list of books, depends on the following library i already have.
     output format is copyable text with Title,Author. 
@@ -76,14 +81,28 @@ export function BookLibraryView() {
 Library:
 ${libraryText}.\n\n${libraryText}`
     : ''
-  const authorCount = library && !library.tree
-    ? new Set(library.authors.map((author) => author.name.trim().toLocaleLowerCase())).size
-    : null
-  const bookCount = library?.authors.reduce(
-    (total, author) => total + author.books.length + author.series.reduce((seriesTotal, series) => seriesTotal + series.books.length, 0),
-    0
-  )
-  const displayedBookCount = library?.tree ? countFolderBooks(library.tree) : bookCount
+  const authorCount = library
+    ? library.tree ? countTreeAuthors(library.tree) : countUnique(library.authors.map((author) => author.name))
+    : 0
+  const genreCount = library?.tree ? countUnique(library.tree.map((folder) => folder.name)) : 0
+  const readCount = books.filter((book) => readingDates[book.key]).length
+
+  function updateReadDate(book: LibraryBookEntry, date: string) {
+    const nextDates = { ...readingDates }
+    if (date) {
+      nextDates[book.key] = date
+    } else {
+      delete nextDates[book.key]
+    }
+
+    const saveError = saveReadingDates(nextDates)
+    if (saveError) {
+      setReadingError(saveError)
+      return
+    }
+    setReadingDates(nextDates)
+    setReadingError(null)
+  }
 
   async function copyLibrary() {
     setCopyError(null)
@@ -104,13 +123,17 @@ ${libraryText}.\n\n${libraryText}`
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{library?.tree ? 'Bücher nach Genre' : 'Autoren und Bücher'}</h2>
-          {displayedBookCount !== undefined ? (
-            <p aria-label="Bibliotheksstatistik" className="mt-1 text-sm text-muted-foreground">
-              {authorCount !== null ? `${authorCount} Autoren · ` : ''}{displayedBookCount} Bücher
-            </p>
-          ) : null}
         </div>
         <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setEditingReadingDates((editing) => !editing)}
+            disabled={!library}
+          >
+            {editingReadingDates ? <Check /> : <Pencil />}
+            {editingReadingDates ? 'Fertig' : 'Lesestatus bearbeiten'}
+          </Button>
           <Button type="button" variant="outline" onClick={() => void loadLibrary()} disabled={loading}>
             {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
             Aktualisieren
@@ -145,164 +168,55 @@ ${libraryText}.\n\n${libraryText}`
       ) : null}
       {cacheError ? <p role="alert" className="text-sm text-destructive">{cacheError}</p> : null}
       {copyError ? <p role="alert" className="text-sm text-destructive">{copyError}</p> : null}
+      {readingError ? <p role="alert" className="text-sm text-destructive">{readingError}</p> : null}
+      {library ? (
+        <p aria-label="Bibliotheksstatistik" className="text-sm text-muted-foreground">
+          {books.length} Bücher · {authorCount} Autoren · {genreCount} Genres · {readCount} gelesen
+        </p>
+      ) : null}
       {library && library.authors.length === 0 ? (
         <p className="rounded-md border p-4 text-sm text-muted-foreground">
           Im Zielordner wurden noch keine Autorenordner gefunden.
         </p>
       ) : null}
-      {library && library.authors.length > 0 ? (
-        <div className="overflow-auto rounded-md border bg-muted/30 p-4">
-          <pre
-            tabIndex={0}
-            aria-label="Kopierbare Liste aller Bücher"
-            className="min-w-max select-text font-mono text-sm leading-relaxed"
-          >
-            <code>{libraryText}</code>
-          </pre>
+      {library && books.length > 0 ? (
+        <div
+          aria-label="Bücherliste"
+          className="overflow-x-hidden rounded-md border bg-muted/30 p-4"
+          role="list"
+        >
+          <div className="space-y-1">
+            {books.map((book, index) => {
+              const readDate = readingDates[book.key] ?? ''
+              return (
+                <div
+                  key={book.key}
+                  className="flex w-full items-baseline justify-between gap-6"
+                  role="listitem"
+                >
+                  <span
+                    className="min-w-0 flex-1 truncate font-mono text-sm leading-relaxed"
+                    title={formatBookLine(book, index)}
+                  >
+                    {formatBookLine(book, index)}
+                  </span>
+                  <span className="w-52 shrink-0 text-right font-mono text-sm">
+                    {editingReadingDates ? (
+                      <input
+                        aria-label={`Gelesen am: ${book.title}`}
+                        className="rounded border bg-background px-2 py-1"
+                        type="date"
+                        value={readDate}
+                        onChange={(event) => updateReadDate(book, event.target.value)}
+                      />
+                    ) : readDate ? `Gelesen am ${readDate}` : null}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
         </div>
       ) : null}
     </section>
   )
-}
-
-function formatLibraryTree(authors: LibraryAuthor[]) {
-  const entries = authors.flatMap((author) => [
-    ...author.books.map((book) => ({
-      genre: null,
-      author: author.name,
-      series: null,
-      title: book.name,
-    })),
-    ...author.series.flatMap((series) => series.books.map((book) => ({
-      genre: null,
-      author: author.name,
-      series: series.name,
-      title: book.name,
-    }))),
-  ])
-  return formatNumberedBooks(entries)
-}
-
-function createSavedLibrary(library: BookLibrary): SavedLibrary {
-  return {
-    savedAt: Date.now(),
-    authors: library.authors.map((author) => ({
-      name: author.name,
-      books: author.books.map(({ name }) => ({ name })),
-      series: author.series.map((series) => ({
-        name: series.name,
-        books: series.books.map(({ name }) => ({ name })),
-      })),
-    })),
-    tree: library.tree,
-  }
-}
-
-function readSavedLibrary(): CacheReadResult {
-  try {
-    const raw = window.localStorage.getItem(LIBRARY_CACHE_KEY)
-    if (!raw) return { saved: null, error: null }
-
-    let value: unknown
-    try {
-      value = JSON.parse(raw)
-    } catch {
-      window.localStorage.removeItem(LIBRARY_CACHE_KEY)
-      return { saved: null, error: 'Der lokal gespeicherte Bibliotheksstand war ungültig und wurde verworfen.' }
-    }
-
-    if (!isSavedLibrary(value)) {
-      window.localStorage.removeItem(LIBRARY_CACHE_KEY)
-      return { saved: null, error: 'Der lokal gespeicherte Bibliotheksstand war ungültig und wurde verworfen.' }
-    }
-
-    return { saved: value, error: null }
-  } catch (reason) {
-    return {
-      saved: null,
-      error: reason instanceof Error
-        ? `Der lokale Bibliotheksspeicher ist nicht verfügbar: ${reason.message}`
-        : 'Der lokale Bibliotheksspeicher ist nicht verfügbar.',
-    }
-  }
-}
-
-function isSavedLibrary(value: unknown): value is SavedLibrary {
-  return isRecord(value)
-    && typeof value.savedAt === 'number'
-    && Number.isFinite(value.savedAt)
-    && Array.isArray(value.authors)
-    && value.authors.every(isLibraryAuthor)
-    && (value.tree === undefined || (Array.isArray(value.tree) && value.tree.every(isLibraryFolder)))
-}
-
-function isLibraryFolder(value: unknown): value is BookLibraryFolder {
-  return isRecord(value)
-    && typeof value.name === 'string'
-    && Array.isArray(value.books)
-    && value.books.every((book) => typeof book === 'string')
-    && Array.isArray(value.folders)
-    && value.folders.every(isLibraryFolder)
-}
-
-function formatFolderTree(folders: BookLibraryFolder[]) {
-  const entries: Array<{ genre: string | null; author: string | null; series: string | null; title: string }> = []
-  const visit = (nodes: BookLibraryFolder[], path: string[]) => {
-    nodes.forEach((folder) => {
-      const currentPath = [...path, folder.name]
-      folder.books.forEach((title) => {
-        entries.push({
-          genre: currentPath[0] ?? null,
-          author: currentPath[1] ?? null,
-          series: currentPath.length > 2 ? currentPath.slice(2).join(' / ') : null,
-          title,
-        })
-      })
-      visit(folder.folders, currentPath)
-    })
-  }
-  visit(folders, [])
-  return formatNumberedBooks(entries)
-}
-
-function formatNumberedBooks(
-  entries: Array<{ genre: string | null; author: string | null; series: string | null; title: string }>
-) {
-  return entries.map((entry, index) => {
-    const genre = entry.genre ? `(${entry.genre})` : '(Genre unknown)'
-    const author = entry.author ?? 'Unknown author'
-    const series = entry.series ? ` (Series: ${entry.series})` : ''
-    return `${index + 1}. ${genre} ${author}${series} - ${entry.title}`
-  }).join('\n')
-}
-
-function countFolderBooks(folders: BookLibraryFolder[]): number {
-  return folders.reduce(
-    (total, folder) => total + folder.books.length + countFolderBooks(folder.folders),
-    0
-  )
-}
-
-function isLibraryAuthor(value: unknown): value is LibraryAuthor {
-  return isRecord(value)
-    && typeof value.name === 'string'
-    && Array.isArray(value.books)
-    && value.books.every(isLibraryBook)
-    && Array.isArray(value.series)
-    && value.series.every(isLibrarySeries)
-}
-
-function isLibrarySeries(value: unknown): value is LibrarySeries {
-  return isRecord(value)
-    && typeof value.name === 'string'
-    && Array.isArray(value.books)
-    && value.books.every(isLibraryBook)
-}
-
-function isLibraryBook(value: unknown): value is LibraryBook {
-  return isRecord(value) && typeof value.name === 'string'
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
 }
