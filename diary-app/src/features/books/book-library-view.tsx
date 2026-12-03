@@ -68,7 +68,13 @@ export function BookLibraryView() {
 
   const libraryText = library ? (library.tree ? formatFolderTree(library.tree) : formatLibraryTree(library.authors)) : ''
   const copyText = library
-    ? `Hey, which authors or books could you recommend? Please suggest books as single strings for easier copying and consider the original language. Each numbered entry is one book in the format (genre) author (Series: series, if present) - title. Refer to recommendations by entry number and exact title.\n\n${libraryText}`
+    ? `Please, Suggest a new list of books, depends on the following library i already have.
+    output format is copyable text with Title,Author. 
+    If possible, note the original language of the book.
+
+
+Library:
+${libraryText}.\n\n${libraryText}`
     : ''
   const authorCount = library && !library.tree
     ? new Set(library.authors.map((author) => author.name.trim().toLocaleLowerCase())).size
