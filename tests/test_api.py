@@ -563,6 +563,29 @@ class TestFitnessEndpoints:
 
 
 class TestBooksEndpoints:
+    def test_book_reading_dates_are_persisted_and_validated(self, client, temp_data_dir):
+        book_key = '["Crime","Ada Author",null,"Book.epub"]'
+
+        initial = client.get("/api/books/reading-dates")
+        assert initial.status_code == 200
+        assert initial.headers["cache-control"] == "no-store"
+        assert initial.json() == {"dates": {}}
+
+        saved = client.put(
+            "/api/books/reading-dates",
+            json={book_key: "2024-04-03"},
+        )
+        assert saved.status_code == 200
+        assert saved.json() == {"dates": {book_key: "2024-04-03"}}
+        assert json.loads((temp_data_dir / "books" / "reading-dates.json").read_text(encoding="utf-8")) == {
+            book_key: "2024-04-03"
+        }
+        assert client.get("/api/books/reading-dates").json() == saved.json()
+
+        invalid = client.put("/api/books/reading-dates", json={book_key: "2024-02-30"})
+        assert invalid.status_code == 422
+        assert client.get("/api/books/reading-dates").json() == saved.json()
+
     def test_library_lists_author_books_and_series_folders(self, client, tmp_path, monkeypatch):
         from tools import sortepub
 

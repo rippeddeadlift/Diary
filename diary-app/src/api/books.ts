@@ -64,6 +64,8 @@ export type BookLibraryFolder = {
   folders: BookLibraryFolder[]
 }
 
+export type BookReadingDates = Record<string, string>
+
 async function requestBooksApi<T>(path: string, init?: RequestInit, fallback?: string): Promise<T> {
   const response = await fetch(path, { ...init, cache: 'no-store' })
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
@@ -95,6 +97,18 @@ export function previewBookSort(genreOverrides: Record<string, string>): Promise
 
 export function getBookLibrary(): Promise<BookLibrary> {
   return requestBooksApi('/api/books/library', undefined, 'Die Bücherbibliothek konnte nicht geladen werden.')
+}
+
+export function getBookReadingDates(): Promise<{ dates: BookReadingDates }> {
+  return requestBooksApi('/api/books/reading-dates', undefined, 'Der Lesestatus konnte nicht geladen werden.')
+}
+
+export function saveBookReadingDates(dates: BookReadingDates): Promise<{ dates: BookReadingDates }> {
+  return requestBooksApi(
+    '/api/books/reading-dates',
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dates) },
+    'Der Lesestatus konnte nicht gespeichert werden.'
+  )
 }
 
 export function sortBooks(genreOverrides: Record<string, string>): Promise<BookSortResult> {

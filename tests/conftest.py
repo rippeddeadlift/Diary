@@ -64,6 +64,7 @@ def temp_data_dir(monkeypatch) -> Generator[Path, None, None]:
         monkeypatch.setattr("server.trips.paths.TRIPS_MEDIA_DIR", tmp_path / "media" / "trips")
         monkeypatch.setattr("server.trips.paths.TRIPS_MEDIA_TRASH_DIR", tmp_path / "media" / "trips" / "_trash")
         monkeypatch.setattr("server.fitness.routes.DATA_DIR", tmp_path)
+        monkeypatch.setattr("server.books.reading_status.READING_DATES_PATH", tmp_path / "books" / "reading-dates.json")
         monkeypatch.setattr("server.movies.repository.MOVIES_CONFIG_PATH", tmp_path / "movies" / "library.json")
         monkeypatch.setattr("server.movies.repository.MOVIE_THUMBS_DIR", tmp_path / "movies" / "_thumbs")
         

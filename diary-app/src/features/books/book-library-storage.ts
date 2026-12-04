@@ -46,7 +46,7 @@ export function saveLibrarySnapshot(library: SavedLibrary): string | null {
   }
 }
 
-export function readReadingDates(): ReadingDatesResult {
+export function readLegacyReadingDates(): ReadingDatesResult {
   try {
     const raw = window.localStorage.getItem(READING_DATES_KEY)
     if (!raw) return { dates: {}, error: null }
@@ -74,14 +74,14 @@ export function readReadingDates(): ReadingDatesResult {
   }
 }
 
-export function saveReadingDates(dates: Record<string, string>): string | null {
+export function clearLegacyReadingDates(): string | null {
   try {
-    window.localStorage.setItem(READING_DATES_KEY, JSON.stringify(dates))
+    window.localStorage.removeItem(READING_DATES_KEY)
     return null
   } catch (reason) {
     return reason instanceof Error
-      ? `Der Lesestatus konnte nicht lokal gespeichert werden: ${reason.message}`
-      : 'Der Lesestatus konnte nicht lokal gespeichert werden.'
+      ? `Der alte lokale Lesestatus konnte nicht entfernt werden: ${reason.message}`
+      : 'Der alte lokale Lesestatus konnte nicht entfernt werden.'
   }
 }
 

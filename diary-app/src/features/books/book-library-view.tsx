@@ -1,7 +1,29 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Check, Clipboard, LoaderCircle, Pencil, RefreshCw } from 'lucide-react'
-import { getBookLibrary } from '@/api/books'
+import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  Clipboard,
+  LoaderCircle,
+  Pencil,
+  RefreshCw,
+  Sparkles,
+  Tags,
+  UserRound,
+} from 'lucide-react'
+import { getBookLibrary, getBookReadingDates, saveBookReadingDates } from '@/api/books'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   countTreeAuthors,
   countUnique,
@@ -13,15 +35,15 @@ import {
   type LibraryData,
 } from './book-library-model'
 import {
-  readReadingDates,
+  clearLegacyReadingDates,
+  readLegacyReadingDates,
   readSavedLibrary,
   saveLibrarySnapshot,
-  saveReadingDates,
 } from './book-library-storage'
 
 export function BookLibraryView() {
   const [initialCache] = useState(readSavedLibrary)
-  const [initialReadingDates] = useState(readReadingDates)
+  const [initialReadingDates] = useState(readLegacyReadingDates)
   const [library, setLibrary] = useState<LibraryData | null>(
     initialCache.saved ? { authors: initialCache.saved.authors, tree: initialCache.saved.tree } : null
   )
@@ -34,7 +56,10 @@ export function BookLibraryView() {
   const [copied, setCopied] = useState(false)
   const [readingDates, setReadingDates] = useState(initialReadingDates.dates)
   const [readingError, setReadingError] = useState<string | null>(initialReadingDates.error)
+  const [readingDatesLoading, setReadingDatesLoading] = useState(true)
+  const [savingReadingDates, setSavingReadingDates] = useState(false)
   const [editingReadingDates, setEditingReadingDates] = useState(false)
+  const [sortBy, setSortBy] = useState<'genre' | 'author'>('genre')
 
   const loadLibrary = useCallback(async () => {
     setLoading(true)
@@ -70,24 +95,60 @@ export function BookLibraryView() {
     void loadLibrary()
   }, [loadLibrary])
 
-  const books = library ? getLibraryBooks(library) : []
-  const libraryText = formatNumberedBooks(books)
-  const copyText = library
-    ? `Please, Suggest a new list of books, depends on the following library i already have.
-    output format is copyable text with Title,Author. 
-    If possible, note the original language of the book.
+  const loadReadingDates = useCallback(async () => {
+    setReadingDatesLoading(true)
+    try {
+      const result = await getBookReadingDates()
+      const dates = { ...initialReadingDates.dates, ...result.dates }
+      const hasUnmigratedDates = Object.keys(initialReadingDates.dates)
+        .some((key) => !(key in result.dates))
+      if (hasUnmigratedDates) {
+        await saveBookReadingDates(dates)
+      }
 
+      const cleanupError = Object.keys(initialReadingDates.dates).length > 0
+        ? clearLegacyReadingDates()
+        : null
+      setReadingDates(dates)
+      setReadingError(cleanupError)
+    } catch (reason) {
+      setReadingError(reason instanceof Error ? reason.message : 'Der Lesestatus konnte nicht geladen werden.')
+    } finally {
+      setReadingDatesLoading(false)
+    }
+  }, [initialReadingDates])
 
-Library:
-${libraryText}.\n\n${libraryText}`
-    : ''
+  useEffect(() => {
+    void loadReadingDates()
+  }, [loadReadingDates])
+
+  const sortMode = library?.tree ? sortBy : 'author'
+  const books = library
+    ? getLibraryBooks(library).sort((left, right) => {
+      const primary = sortMode === 'genre'
+        ? (left.genre ?? '').localeCompare(right.genre ?? '', 'de', { sensitivity: 'base', numeric: true })
+        : (left.author ?? '').localeCompare(right.author ?? '', 'de', { sensitivity: 'base', numeric: true })
+      if (primary !== 0) return primary
+
+      const secondary = sortMode === 'genre'
+        ? (left.author ?? '').localeCompare(right.author ?? '', 'de', { sensitivity: 'base', numeric: true })
+        : (left.genre ?? '').localeCompare(right.genre ?? '', 'de', { sensitivity: 'base', numeric: true })
+      if (secondary !== 0) return secondary
+
+      return left.title.localeCompare(right.title, 'de', { sensitivity: 'base', numeric: true })
+    })
+    : []
+  const authors = [...new Set(books.map((book) => book.author).filter((author): author is string => Boolean(author)))]
+    .sort((left, right) => left.localeCompare(right, 'de', { sensitivity: 'base' }))
+  const genres = [...new Set(books.map((book) => book.genre).filter((genre): genre is string => Boolean(genre)))]
+    .sort((left, right) => left.localeCompare(right, 'de', { sensitivity: 'base' }))
   const authorCount = library
     ? library.tree ? countTreeAuthors(library.tree) : countUnique(library.authors.map((author) => author.name))
     : 0
   const genreCount = library?.tree ? countUnique(library.tree.map((folder) => folder.name)) : 0
   const readCount = books.filter((book) => readingDates[book.key]).length
 
-  function updateReadDate(book: LibraryBookEntry, date: string) {
+  async function updateReadDate(book: LibraryBookEntry, date: string) {
     const nextDates = { ...readingDates }
     if (date) {
       nextDates[book.key] = date
@@ -95,23 +156,29 @@ ${libraryText}.\n\n${libraryText}`
       delete nextDates[book.key]
     }
 
-    const saveError = saveReadingDates(nextDates)
-    if (saveError) {
-      setReadingError(saveError)
-      return
-    }
-    setReadingDates(nextDates)
+    setSavingReadingDates(true)
     setReadingError(null)
+    try {
+      const result = await saveBookReadingDates(nextDates)
+      setReadingDates(result.dates)
+      setReadingError(Object.keys(initialReadingDates.dates).length > 0
+        ? clearLegacyReadingDates()
+        : null)
+    } catch (reason) {
+      setReadingError(reason instanceof Error ? reason.message : 'Der Lesestatus konnte nicht gespeichert werden.')
+    } finally {
+      setSavingReadingDates(false)
+    }
   }
 
-  async function copyLibrary() {
+  async function copyLibrary(prompt: LibraryPrompt) {
     setCopyError(null)
     setCopied(false)
     try {
       if (!navigator.clipboard) {
         throw new Error('Die Zwischenablage ist in diesem Browser nicht verfügbar.')
       }
-      await navigator.clipboard.writeText(copyText)
+      await navigator.clipboard.writeText(createLibraryPrompt(prompt, books, readingDates))
       setCopied(true)
     } catch (reason) {
       setCopyError(reason instanceof Error ? reason.message : 'Die Bibliotheksliste konnte nicht kopiert werden.')
@@ -129,7 +196,7 @@ ${libraryText}.\n\n${libraryText}`
             type="button"
             variant="outline"
             onClick={() => setEditingReadingDates((editing) => !editing)}
-            disabled={!library}
+            disabled={!library || readingDatesLoading || savingReadingDates}
           >
             {editingReadingDates ? <Check /> : <Pencil />}
             {editingReadingDates ? 'Fertig' : 'Lesestatus bearbeiten'}
@@ -138,10 +205,66 @@ ${libraryText}.\n\n${libraryText}`
             {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
             Aktualisieren
           </Button>
-          <Button type="button" onClick={() => void copyLibrary()} disabled={!library}>
-            {copied ? <Check /> : <Clipboard />}
-            {copied ? 'Kopiert' : 'Kopieren'}
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                disabled={!library || readingDatesLoading || savingReadingDates}
+              >
+                {copied ? <Check /> : <Clipboard />}
+                {copied ? 'Prompt kopiert' : 'Prompt kopieren'}
+                <ChevronDown className="h-4 w-4 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-72">
+              <DropdownMenuLabel>Prompt auswählen</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => void copyLibrary({ type: 'library' })}>
+                <Sparkles />
+                <span>Neue Empfehlungen</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void copyLibrary({ type: 'next' })}>
+                <BookOpen />
+                <span>Was soll ich als Nächstes lesen?</span>
+              </DropdownMenuItem>
+              {authors.length > 0 || genres.length > 0 ? <DropdownMenuSeparator /> : null}
+              {authors.length > 0 ? (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <UserRound />
+                    <span>Mehr vom selben Autor</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+                    {authors.map((author) => (
+                      <DropdownMenuItem
+                        key={author}
+                        onSelect={() => void copyLibrary({ type: 'author', target: author })}
+                      >
+                        {author}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+              {genres.length > 0 ? (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <Tags />
+                    <span>Mehr aus diesem Genre</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+                    {genres.map((genre) => (
+                      <DropdownMenuItem
+                        key={genre}
+                        onSelect={() => void copyLibrary({ type: 'genre', target: genre })}
+                      >
+                        {genre}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
@@ -159,7 +282,7 @@ ${libraryText}.\n\n${libraryText}`
       {error ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-destructive">
-            {library ? `Aktualisierung nicht möglich; die gespeicherte Ansicht bleibt erhalten. ${error}` : error}
+            {library ? `${error}` : error}
           </p>
           <Button type="button" variant="outline" onClick={() => void loadLibrary()} disabled={loading}>
             Erneut versuchen
@@ -180,43 +303,123 @@ ${libraryText}.\n\n${libraryText}`
         </p>
       ) : null}
       {library && books.length > 0 ? (
-        <div
-          aria-label="Bücherliste"
-          className="overflow-x-hidden rounded-md border bg-muted/30 p-4"
-          role="list"
-        >
-          <div className="space-y-1">
-            {books.map((book, index) => {
-              const readDate = readingDates[book.key] ?? ''
-              return (
-                <div
-                  key={book.key}
-                  className="flex w-full items-baseline justify-between gap-6"
-                  role="listitem"
-                >
-                  <span
-                    className="min-w-0 flex-1 truncate font-mono text-sm leading-relaxed"
-                    title={formatBookLine(book, index)}
-                  >
-                    {formatBookLine(book, index)}
-                  </span>
-                  <span className="w-52 shrink-0 text-right font-mono text-sm">
-                    {editingReadingDates ? (
-                      <input
-                        aria-label={`Gelesen am: ${book.title}`}
-                        className="rounded border bg-background px-2 py-1"
-                        type="date"
-                        value={readDate}
-                        onChange={(event) => updateReadDate(book, event.target.value)}
-                      />
-                    ) : readDate ? `Gelesen am ${readDate}` : null}
-                  </span>
-                </div>
-              )
-            })}
+        <>
+          <div aria-label="Bibliothek sortieren" className="flex items-center gap-1 text-sm" role="group">
+            <span className="mr-1 text-muted-foreground">Sortieren nach</span>
+            {library.tree ? (
+              <button
+                type="button"
+                aria-pressed={sortMode === 'genre'}
+                className={`rounded px-2 py-1 transition-colors hover:bg-muted ${sortMode === 'genre' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}`}
+                onClick={() => setSortBy('genre')}
+              >
+                Genre
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-pressed={sortMode === 'author'}
+              className={`rounded px-2 py-1 transition-colors hover:bg-muted ${sortMode === 'author' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}`}
+              onClick={() => setSortBy('author')}
+            >
+              Autor
+            </button>
           </div>
-        </div>
+          <div
+            aria-label="Bücherliste"
+            className="overflow-x-hidden rounded-md border bg-muted/30 p-4"
+            role="list"
+          >
+            <div className="space-y-1">
+              {books.map((book, index) => {
+                const readDate = readingDates[book.key] ?? ''
+                return (
+                  <div
+                    key={book.key}
+                    className="flex w-full items-baseline justify-between gap-6"
+                    role="listitem"
+                  >
+                    <span
+                      className="min-w-0 flex-1 truncate font-mono text-sm leading-relaxed"
+                      title={formatBookLine(book, index)}
+                    >
+                      {formatBookLine(book, index)}
+                    </span>
+                    <span className="w-52 shrink-0 text-right font-mono text-sm">
+                      {editingReadingDates ? (
+                        <input
+                          aria-label={`Gelesen am: ${book.title}`}
+                          className="rounded border bg-background px-2 py-1"
+                          type="date"
+                          value={readDate}
+                          disabled={readingDatesLoading || savingReadingDates}
+                          onChange={(event) => void updateReadDate(book, event.target.value)}
+                        />
+                      ) : readDate ? `Gelesen am ${readDate}` : null}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </>
       ) : null}
     </section>
   )
+}
+
+type LibraryPrompt =
+  | { type: 'library' }
+  | { type: 'next' }
+  | { type: 'author' | 'genre'; target: string }
+
+function createLibraryPrompt(
+  prompt: LibraryPrompt,
+  books: LibraryBookEntry[],
+  readingDates: Record<string, string>
+): string {
+  const contextBooks = prompt.type === 'genre'
+    ? books.filter((book) => book.genre === prompt.target)
+    : books
+  const libraryText = formatNumberedBooks(contextBooks)
+  const readBooksText = formatNumberedBooks(contextBooks.filter((book) => readingDates[book.key]))
+  const context = prompt.type === 'genre'
+    ? `Books I own in the ${JSON.stringify(prompt.target)} genre:
+${libraryText || '(none)'}
+
+Books I have already read in this genre (do not suggest these again):
+${readBooksText || '(none)'}`
+    : `Books I already own:
+${libraryText || '(none)'}
+
+Books I have already read (do not suggest these again):
+${readBooksText || '(none)'}`
+  const outputInstructions = `Recommend only books that are not in my owned list and that I have not already read.
+Return each suggestion as a list of copyable strings containing Title, Author, original language, and a brief reason after each. Do not include markdown.`
+
+  if (prompt.type === 'library') {
+    return `Suggest new books based on my library and reading history. Include a thoughtful mix of authors and genres.
+${outputInstructions}
+
+${context}`
+  }
+
+  if (prompt.type === 'next') {
+    return `Based on my library and reading history, choose exactly one book I should read next. Consider authors I enjoy, genres I own, and any clear series or reading order. Never assume a reading order when it is uncertain.
+${outputInstructions}
+
+${context}`
+  }
+
+  if (prompt.type === 'author') {
+    return `I want to read another book by ${JSON.stringify(prompt.target)}. Recommend up to ten of this author's books if possible, that I do not own and have not read. If a series or reading order is clear, prioritize the next book in that sequence.
+${outputInstructions}
+
+${context}`
+  }
+
+  return `I want to read another book in the ${JSON.stringify(prompt.target)} genre. Use only the books I own in this genre below to understand my preferences. Recommend up to ten new books in this genre, taking my reading history into account. Do not suggest any title listed below.
+Return each suggestion as a list of copyable strings containing Title, Author, original language, and a brief reason after each. Do not include markdown.
+
+${context}`
 }

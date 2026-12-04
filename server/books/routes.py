@@ -5,6 +5,7 @@ from io import StringIO
 from fastapi import APIRouter, Body, HTTPException, Request, Response
 
 from ..local_requests import check_local_request
+from .reading_status import read_book_reading_dates, write_book_reading_dates
 from tools.sortepub import (
     create_sort_plan,
     list_book_library,
@@ -12,6 +13,36 @@ from tools.sortepub import (
 )
 
 router = APIRouter(prefix="/api/books", tags=["books"])
+
+
+@router.get("/reading-dates")
+def get_book_reading_dates(request: Request, response: Response):
+    check_local_request(request)
+    try:
+        dates = read_book_reading_dates()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail=f"Could not read book reading dates: {exc}") from exc
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"dates": dates}
+
+
+@router.put("/reading-dates")
+def update_book_reading_dates(
+    request: Request,
+    response: Response,
+    dates: dict[str, str] = Body(...),
+):
+    check_local_request(request)
+    try:
+        saved_dates = write_book_reading_dates(dates)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not save book reading dates: {exc}") from exc
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"dates": saved_dates}
 
 
 @router.get("/library")

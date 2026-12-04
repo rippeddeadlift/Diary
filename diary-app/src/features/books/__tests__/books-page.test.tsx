@@ -8,6 +8,8 @@ vi.mock('@/api/books', () => ({
   previewBookSort: vi.fn(),
   sortBooks: vi.fn(),
   getBookLibrary: vi.fn(),
+  getBookReadingDates: vi.fn(),
+  saveBookReadingDates: vi.fn(),
 }))
 
 const initialPreview = {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Archive, Check, FolderOpen, HardDrive, LoaderCircle, Upload } from 'lucide-react'
+import { Archive, Check, ExternalLink, FolderOpen, HardDrive, LoaderCircle, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getMediaDirectory, pickMediaDirectory, type MediaDirectorySetting } from '@/api/settings'
 import {
@@ -116,35 +116,29 @@ export function SettingsPage() {
         <h1 className="text-2xl font-semibold">Einstellungen</h1>
       </header>
 
-      <section className="space-y-4 border-b pb-8" aria-labelledby="media-directory-heading">
-        <div className="flex items-start gap-3">
-          <HardDrive className="mt-1 h-5 w-5 shrink-0 text-muted-foreground" />
-          <div>
-            <h2 id="media-directory-heading" className="text-lg font-medium">Medienordner</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Uploads landen hier unter <code>photos/inbox</code>. Diary verschiebt vorhandene Dateien beim Wechsel nicht.
-            </p>
-          </div>
-        </div>
+<section className="space-y-4 border-b pb-8" aria-labelledby="media-directory-heading">
+  {mediaDirectory ? (
+    <div className="space-y-1 text-sm" role="status">
+      <p className="text-lg font-medium" id="media-directory-heading">
+        {mediaDirectory.restartRequired ? 'Nach einem Neustart aktiv:' : 'Medienordner:'}
+      </p>
+      <code className="block break-all text-muted-foreground">{mediaDirectory.path}</code>
+      {mediaDirectory.restartRequired ? (
+        <p className="text-muted-foreground">Bis zum Neustart wird noch dieser Ordner verwendet: {mediaDirectory.activePath}</p>
+      ) : null}
+    </div>
+  ) : null}
 
-        {mediaDirectory ? (
-          <div className="space-y-1 text-sm" role="status">
-            <p className="font-medium">
-              {mediaDirectory.restartRequired ? 'Nach einem Neustart aktiv:' : 'Aktiver Medienordner:'}
-            </p>
-            <code className="block break-all text-muted-foreground">{mediaDirectory.path}</code>
-            {mediaDirectory.restartRequired ? (
-              <p className="text-muted-foreground">Bis zum Neustart wird noch dieser Ordner verwendet: {mediaDirectory.activePath}</p>
-            ) : null}
-          </div>
-        ) : null}
+  <div className="flex flex-wrap items-center gap-2">
+    <Button type="button" variant="outline" onClick={() => void chooseMediaDirectory()} disabled={selectingMediaDirectory}>
+      {selectingMediaDirectory ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <FolderOpen className="mr-2 h-4 w-4" />}
+      {selectingMediaDirectory ? 'Ordnerauswahl geöffnet…' : 'Medienordner wählen'}
+    </Button>
 
-        <Button type="button" variant="outline" onClick={() => void chooseMediaDirectory()} disabled={selectingMediaDirectory}>
-          {selectingMediaDirectory ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <FolderOpen className="mr-2 h-4 w-4" />}
-          {selectingMediaDirectory ? 'Ordnerauswahl geöffnet…' : 'Medienordner wählen'}
-        </Button>
-        {mediaDirectoryError ? <p role="alert" className="text-sm text-destructive">{mediaDirectoryError}</p> : null}
-      </section>
+  </div>
+
+  {mediaDirectoryError ? <p role="alert" className="text-sm text-destructive">{mediaDirectoryError}</p> : null}
+</section>
 
       <section className="space-y-5 border-b pb-8" aria-labelledby="backup-heading">
         <div className="flex items-start gap-3">
@@ -159,7 +153,7 @@ export function SettingsPage() {
 
         {latestBackup?.valid && latestBackup.createdAt ? (
           <p role="status" className="flex items-center gap-2 text-sm font-medium text-green-700">
-            <Check className="h-4 w-4" /> Backup gemacht am {formatBackupDate(latestBackup.createdAt)}
+            <Check className="h-4 w-4" /> Backup erstellt am {formatBackupDate(latestBackup.createdAt)}
           </p>
         ) : backupStatusError ? (
           <p role="alert" className="text-sm text-destructive">{backupStatusError}</p>
